@@ -254,6 +254,8 @@ const ticketLogSchema = new mongoose.Schema({
 const memoryActiveTickets = new Map(); // channelId -> ticketObj
 const memoryTicketLogs = new Map();    // logId -> logObj
 const memoryCounters = new Map();      // `${guildId}:${categoryKey}` -> number
+// Canales de ticket que ya se cerraron (esperando los 5s de borrado del canal) para descontarlos al instante en el Monitor
+const closingTicketChannelIds = new Set();
 
 function getModelsForGuild(guildId) {
     if (mongoose.connection.readyState !== 1) return null;
@@ -1304,6 +1306,14 @@ function initTicketSystem(client) {
                     }).catch(() => {});
                 }
 
+                // Actualizar Monitor de Tickets en Vivo AL INSTANTE (0ms, sin esperar al ping ni a MongoDB)
+                if (typeof client.notifyTicketMonitor === 'function') {
+                    client.notifyTicketMonitor(guild.id, {
+                        immediate: true,
+                        includeChannel: { id: channel.id, parentId: channel.parentId || categoryId || null }
+                    });
+                }
+
                 // Determinar exactamente qué roles notificar:
                 // - Si el rol principal de Staff (ej: ⚡EQUIPO DE STAFF⚡) tiene acceso a esta categoría -> mencionar SOLO a ese rol.
                 // - Si NO tiene acceso (categoría de rangos altos) -> mencionar solo a los roles humanos autorizados en orden de jerarquía.
@@ -1701,11 +1711,21 @@ function initTicketSystem(client) {
 
                 memoryTicketLogs.set(logId, logDoc);
                 memoryActiveTickets.delete(channel.id);
+                // Marcar al instante como cerrado para que el Monitor descuente el ticket en 0ms (sin esperar los 5s del delete)
+                closingTicketChannelIds.add(channel.id);
 
                 const models = getModelsForGuild(guild.id);
                 if (models) {
                     await models.Log.create(logDoc).catch(err => console.error('⚠️ [TICKETS] Error guardando log en Mongo:', err.message));
                     await models.Active.deleteOne({ channelId: channel.id }).catch(() => {});
+                }
+
+                // Refrescar el Monitor en Vivo AL INSTANTE (ya descuenta el abierto y suma +1 en cerrados)
+                if (typeof client.notifyTicketMonitor === 'function') {
+                    client.notifyTicketMonitor(guild.id, {
+                        immediate: true,
+                        excludeChannelId: channel.id
+                    });
                 }
 
                 // Publicar tarjeta resumen con botones interactivos en el canal de logs de ESTE servidor
@@ -1737,8 +1757,9 @@ function initTicketSystem(client) {
 
                 setTimeout(async () => {
                     await channel.delete(`Ticket cerrado por ${interaction.user.tag}: ${closeReason}`).catch(() => {});
+                    closingTicketChannelIds.delete(channel.id);
                     if (typeof client.notifyTicketMonitor === 'function') {
-                        client.notifyTicketMonitor(guild.id);
+                        client.notifyTicketMonitor(guild.id, { immediate: true, excludeChannelId: channel.id });
                     }
                 }, 5000);
                 return;
@@ -2115,5 +2136,6 @@ module.exports = {
     initTicketSystem,
     TICKET_TYPES,
     getGuildTicketCategories,
-    ticketLogSchema
+    ticketLogSchema,
+    closingTicketChannelIds
 };

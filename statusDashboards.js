@@ -398,7 +398,7 @@ async function buildLocucionEmbed(client, guild, forceQuota = false) {
 // ==========================================
 // 3. DASHBOARD DE TICKETS (!panel-tickets)
 // ==========================================
-async function buildTicketsEmbed(guild) {
+async function buildTicketsEmbed(guild, { includeChannel = null, excludeChannelId = null } = {}) {
     const logoAttachment = getLogoAttachment();
     const logoUrl = logoAttachment ? 'attachment://logo.png' : undefined;
 
@@ -439,19 +439,40 @@ async function buildTicketsEmbed(guild) {
         }
     } catch (e) { }
 
+    // Construir mapa exacto de canales de texto abiertos ahora mismo (excluyendo tickets en cierre y canal recién borrado,
+    // e incluyendo al instante un canal recién creado aunque la caché aún esté sincronizando)
+    const closingSet = ticketSystem.closingTicketChannelIds || new Set();
+    const liveChannels = new Map();
+    if (guild) {
+        for (const ch of guild.channels.cache.values()) {
+            if (ch.type !== 0) continue;
+            if (excludeChannelId && ch.id === excludeChannelId) continue;
+            if (closingSet.has(ch.id)) continue;
+            liveChannels.set(ch.id, ch.parentId || null);
+        }
+    }
+    if (includeChannel && includeChannel.id && includeChannel.id !== excludeChannelId && !closingSet.has(includeChannel.id)) {
+        liveChannels.set(includeChannel.id, includeChannel.parentId || null);
+    }
+
+    const countInCategory = (catId) => {
+        if (!catId) return 0;
+        let n = 0;
+        for (const pId of liveChannels.values()) {
+            if (pId === catId) n++;
+        }
+        return n;
+    };
+
     let totalOpen = 0;
     let breakdownLines = '';
 
     if (isPrimary) {
         const cats = getGuildTicketCats(gId);
-        let cSoporte = 0, cApelacion = 0, cStreamer = 0, cDonaciones = 0;
-        if (guild) {
-            const textChannels = guild.channels.cache.filter(c => c.type === 0);
-            if (cats.soporte) cSoporte = textChannels.filter(c => c.parentId === cats.soporte).size;
-            if (cats.apelacion) cApelacion = textChannels.filter(c => c.parentId === cats.apelacion).size;
-            if (cats.streamer) cStreamer = textChannels.filter(c => c.parentId === cats.streamer).size;
-            if (cats.donaciones) cDonaciones = textChannels.filter(c => c.parentId === cats.donaciones).size;
-        }
+        const cSoporte = countInCategory(cats.soporte);
+        const cApelacion = countInCategory(cats.apelacion);
+        const cStreamer = countInCategory(cats.streamer);
+        const cDonaciones = countInCategory(cats.donaciones);
         totalOpen = cSoporte + cApelacion + cStreamer + cDonaciones;
         breakdownLines =
             `> 🛠️ **Soporte:** \`${cSoporte}\` abierto(s)\n` +
@@ -460,13 +481,9 @@ async function buildTicketsEmbed(guild) {
             `> 💎 **Donaciones:** \`${cDonaciones}\` abierto(s)`;
     } else {
         const advCats = ticketSystem.getGuildTicketCategories(guild);
-        const textChannels = guild ? guild.channels.cache.filter(c => c.type === 0) : null;
         const lines = [];
         for (const t of ticketSystem.TICKET_TYPES) {
-            const catId = advCats[t.key];
-            const count = (textChannels && catId)
-                ? textChannels.filter(c => c.parentId === catId).size
-                : 0;
+            const count = countInCategory(advCats[t.key]);
             totalOpen += count;
             lines.push(`> ${t.emoji} **${t.label}:** \`${count}\` abierto(s)`);
         }
@@ -524,12 +541,69 @@ function buildRefreshRow(customId) {
     );
 }
 
-async function editPanelByRef(client, type, ref) {
+// Lista en memoria + persistida de paneles de tickets activos (soporta múltiples monitores en el mismo servidor)
+function getTicketPanelRefsForGuild(guildId) {
+    const out = [];
+    const seen = new Set();
+    const pushRef = (ref) => {
+        if (!ref || !ref.channelId || !ref.messageId) return;
+        const k = `${ref.channelId}:${ref.messageId}`;
+        if (seen.has(k)) return;
+        seen.add(k);
+        out.push({ channelId: String(ref.channelId), messageId: String(ref.messageId) });
+    };
+    if (guildManager.isPrimaryGuild(guildId)) {
+        pushRef(panelRefs.tickets);
+    }
+    const gCfg = guildManager.getGuildConfig(guildId) || {};
+    pushRef(gCfg.DASH_PANEL_TICKETS);
+    if (Array.isArray(gCfg.DASH_PANEL_TICKETS_LIST)) {
+        for (const r of gCfg.DASH_PANEL_TICKETS_LIST) pushRef(r);
+    }
+    return out;
+}
+
+async function registerTicketPanelRef(guildId, channelId, messageId) {
+    const newRef = { channelId: String(channelId), messageId: String(messageId) };
+    if (guildManager.isPrimaryGuild(guildId)) {
+        panelRefs.tickets = newRef;
+        await BotSetting.findOneAndUpdate(
+            { key: 'dashboard_panel_tickets' },
+            { key: 'dashboard_panel_tickets', value: newRef },
+            { upsert: true }
+        ).catch(() => {});
+    }
+    const existing = getTicketPanelRefsForGuild(guildId)
+        .filter(r => !(r.channelId === newRef.channelId && r.messageId === newRef.messageId));
+    const nextList = [newRef, ...existing].slice(0, 5);
+    await guildManager.updateGuildConfig(guildId, 'DASH_PANEL_TICKETS', newRef).catch(() => {});
+    await guildManager.updateGuildConfig(guildId, 'DASH_PANEL_TICKETS_LIST', nextList).catch(() => {});
+}
+
+async function pruneDeletedTicketPanelRef(guildId, ref) {
+    if (!guildId || !ref) return;
+    const gCfg = guildManager.getGuildConfig(guildId) || {};
+    const list = Array.isArray(gCfg.DASH_PANEL_TICKETS_LIST) ? gCfg.DASH_PANEL_TICKETS_LIST : [];
+    const filtered = list.filter(r => !(r && r.channelId === ref.channelId && r.messageId === ref.messageId));
+    if (filtered.length !== list.length) {
+        await guildManager.updateGuildConfig(guildId, 'DASH_PANEL_TICKETS_LIST', filtered).catch(() => {});
+    }
+}
+
+async function editPanelByRef(client, type, ref, extraOpts = {}) {
     if (!ref || !ref.channelId || !ref.messageId) return;
     try {
         const ch = client.channels.cache.get(ref.channelId) || await client.channels.fetch(ref.channelId).catch(() => null);
         if (!ch || !ch.isTextBased()) return;
-        const msg = await ch.messages.fetch(ref.messageId).catch(() => null);
+        let msg;
+        try {
+            msg = await ch.messages.fetch(ref.messageId);
+        } catch (fetchErr) {
+            if (type === 'tickets' && fetchErr?.code === 10008 && ch.guild) {
+                pruneDeletedTicketPanelRef(ch.guild.id, ref).catch(() => {});
+            }
+            return;
+        }
         if (!msg) return;
 
         let built;
@@ -541,7 +615,7 @@ async function editPanelByRef(client, type, ref) {
             built = await buildLocucionEmbed(client, ch.guild, false);
             btnId = 'btn_dash_refresh_locucion';
         } else {
-            built = await buildTicketsEmbed(ch.guild);
+            built = await buildTicketsEmbed(ch.guild, extraOpts);
             btnId = 'btn_dash_refresh_tickets';
         }
 
@@ -550,48 +624,100 @@ async function editPanelByRef(client, type, ref) {
             embeds: [built.embed],
             components: [buildRefreshRow(btnId)]
         };
-        if (!usesAtt) {
+        if (usesAtt && Array.isArray(built.files) && built.files.length > 0) {
+            editPayload.files = built.files;
+        } else if (!usesAtt) {
             editPayload.attachments = [];
         }
-        await msg.edit(editPayload).catch(() => {});
-    } catch (e) { }
+        await msg.edit(editPayload).catch(err => {
+            if (type === 'tickets' && err?.code === 10008 && ch.guild) {
+                pruneDeletedTicketPanelRef(ch.guild.id, ref).catch(() => {});
+            } else {
+                console.error(`⚠️ [DASHBOARDS] Error editando panel ${type} (${ref.channelId}/${ref.messageId}):`, err.message);
+            }
+        });
+    } catch (e) {
+        console.error(`⚠️ [DASHBOARDS] Error en editPanelByRef(${type}):`, e.message);
+    }
 }
 
-async function editSavedPanel(client, type, targetGuildId = null) {
+async function editSavedPanel(client, type, targetGuildId = null, extraOpts = {}) {
     const cfgKey = type === 'servicios'
         ? 'DASH_PANEL_SERVICIOS'
         : (type === 'locucion' ? 'DASH_PANEL_LOCUCION' : 'DASH_PANEL_TICKETS');
 
+    if (type === 'tickets') {
+        if (targetGuildId) {
+            const refs = getTicketPanelRefsForGuild(targetGuildId);
+            await Promise.all(refs.map(ref => editPanelByRef(client, 'tickets', ref, extraOpts)));
+            return;
+        }
+        for (const guild of client.guilds.cache.values()) {
+            const refs = getTicketPanelRefsForGuild(guild.id);
+            if (refs.length > 0) {
+                await Promise.all(refs.map(ref => editPanelByRef(client, 'tickets', ref, extraOpts)));
+            }
+        }
+        return;
+    }
+
     if (targetGuildId) {
         if (guildManager.isPrimaryGuild(targetGuildId)) {
-            await editPanelByRef(client, type, panelRefs[type]);
+            await editPanelByRef(client, type, panelRefs[type], extraOpts);
         } else {
             const gCfg = guildManager.getGuildConfig(targetGuildId);
-            await editPanelByRef(client, type, gCfg[cfgKey]);
+            await editPanelByRef(client, type, gCfg[cfgKey], extraOpts);
         }
         return;
     }
 
     // Actualizar Vallecas RP (principal)
-    await editPanelByRef(client, type, panelRefs[type]);
+    await editPanelByRef(client, type, panelRefs[type], extraOpts);
 
     // Actualizar TODOS los servidores secundarios que tengan este panel fijado
     for (const guild of client.guilds.cache.values()) {
         if (guildManager.isPrimaryGuild(guild.id)) continue;
         const gCfg = guildManager.getGuildConfig(guild.id);
         if (gCfg[cfgKey]) {
-            await editPanelByRef(client, type, gCfg[cfgKey]);
+            await editPanelByRef(client, type, gCfg[cfgKey], extraOpts);
+        }
+    }
+}
+
+// Ejecutor INSTANTÁNEO (0ms) sin pérdida de eventos: si ya hay una edición en vuelo, encola exactamente 1 re-ejecución inmediata al terminar
+const inFlightPanels = new Set();
+const pendingPanelOpts = new Map();
+async function triggerPanelInstant(client, type, guildId, extraOpts = {}) {
+    if (!client.isReady()) return;
+    const key = `${type}:${guildId || 'all'}`;
+    if (inFlightPanels.has(key)) {
+        pendingPanelOpts.set(key, extraOpts);
+        return;
+    }
+    inFlightPanels.add(key);
+    try {
+        await editSavedPanel(client, type, guildId, extraOpts);
+    } finally {
+        inFlightPanels.delete(key);
+        if (pendingPanelOpts.has(key)) {
+            const nextOpts = pendingPanelOpts.get(key);
+            pendingPanelOpts.delete(key);
+            triggerPanelInstant(client, type, guildId, nextOpts);
         }
     }
 }
 
 const debounceTimers = new Map();
-function schedulePanelUpdate(client, type, delayMs = 2000, guildId = null) {
+function schedulePanelUpdate(client, type, delayMs = 2000, guildId = null, extraOpts = {}) {
+    if (delayMs <= 0) {
+        triggerPanelInstant(client, type, guildId, extraOpts);
+        return;
+    }
     const timerKey = `${type}:${guildId || 'all'}`;
     if (debounceTimers.has(timerKey)) clearTimeout(debounceTimers.get(timerKey));
     debounceTimers.set(timerKey, setTimeout(() => {
         debounceTimers.delete(timerKey);
-        if (client.isReady()) editSavedPanel(client, type, guildId);
+        triggerPanelInstant(client, type, guildId, extraOpts);
     }, delayMs));
 }
 
@@ -610,9 +736,9 @@ module.exports = function initStatusDashboards(client) {
         }
     });
 
-    // Hook directo para que ticketSystem.js refresque el Monitor al abrir/cerrar un ticket
-    client.notifyTicketMonitor = (guildId) => {
-        schedulePanelUpdate(client, 'tickets', 1000, guildId);
+    // Hook directo para que ticketSystem.js refresque el Monitor EN 0ms al abrir/cerrar un ticket
+    client.notifyTicketMonitor = (guildId, opts = {}) => {
+        triggerPanelInstant(client, 'tickets', guildId, opts || {});
     };
 
     const getAllWatchedTicketCats = (guild) => {
@@ -624,19 +750,39 @@ module.exports = function initStatusDashboards(client) {
         ].filter(Boolean));
     };
 
-    // Actualización INSTANTÁNEA de !panel-tickets cuando se abre o cierra un ticket (en cualquier servidor)
+    // Actualización INSTANTÁNEA (0ms) de !panel-tickets cuando se abre, cierra o mueve un ticket (en cualquier servidor)
     client.on('channelCreate', (channel) => {
         if (!channel || channel.type !== 0 || !channel.guild) return;
         if (getAllWatchedTicketCats(channel.guild).has(channel.parentId)) {
-            schedulePanelUpdate(client, 'tickets', 1500, channel.guild.id);
+            triggerPanelInstant(client, 'tickets', channel.guild.id, {
+                includeChannel: { id: channel.id, parentId: channel.parentId }
+            });
         }
     });
     client.on('channelDelete', (channel) => {
         if (!channel || channel.type !== 0 || !channel.guild) return;
         if (getAllWatchedTicketCats(channel.guild).has(channel.parentId)) {
-            schedulePanelUpdate(client, 'tickets', 1500, channel.guild.id);
+            triggerPanelInstant(client, 'tickets', channel.guild.id, {
+                excludeChannelId: channel.id
+            });
         }
     });
+    client.on('channelUpdate', (oldChannel, newChannel) => {
+        if (!newChannel || newChannel.type !== 0 || !newChannel.guild) return;
+        if (oldChannel?.parentId === newChannel.parentId) return;
+        const watched = getAllWatchedTicketCats(newChannel.guild);
+        if (watched.has(oldChannel?.parentId) || watched.has(newChannel.parentId)) {
+            triggerPanelInstant(client, 'tickets', newChannel.guild.id, {});
+        }
+    });
+
+    // Sincronización inicial automática tras arrancar el bot
+    setTimeout(() => {
+        if (!client.isReady()) return;
+        editSavedPanel(client, 'tickets');
+        editSavedPanel(client, 'locucion');
+        editSavedPanel(client, 'servicios');
+    }, 8000);
 
     // Respaldo periódico cada 60s (actualiza RAM, latencia, uptime y sincroniza todo sin rate limits)
     setInterval(() => {
@@ -716,15 +862,8 @@ module.exports = function initStatusDashboards(client) {
                     components: [buildRefreshRow('btn_dash_refresh_tickets')]
                 }).catch(() => null);
 
-                if (sent && guildManager.isPrimaryGuild(gId)) {
-                    panelRefs.tickets = { channelId: sent.channel.id, messageId: sent.id };
-                    await BotSetting.findOneAndUpdate(
-                        { key: 'dashboard_panel_tickets' },
-                        { key: 'dashboard_panel_tickets', value: panelRefs.tickets },
-                        { upsert: true }
-                    ).catch(() => {});
-                } else if (sent) {
-                    await guildManager.updateGuildConfig(gId, 'DASH_PANEL_TICKETS', { channelId: sent.channel.id, messageId: sent.id }, message.guild.name).catch(() => {});
+                if (sent) {
+                    await registerTicketPanelRef(gId, sent.channel.id, sent.id);
                 }
                 return;
             }
@@ -744,14 +883,51 @@ module.exports = function initStatusDashboards(client) {
             }
 
             let built;
+            let panelType = null;
+            let cfgKey = null;
+            let settingKey = null;
             if (id === 'btn_dash_refresh_servicios') {
                 built = await buildServiciosEmbed(client, interaction.guild?.id);
+                panelType = 'servicios';
+                cfgKey = 'DASH_PANEL_SERVICIOS';
+                settingKey = 'dashboard_panel_servicios';
             } else if (id === 'btn_dash_refresh_locucion') {
                 built = await buildLocucionEmbed(client, interaction.guild, true);
+                panelType = 'locucion';
+                cfgKey = 'DASH_PANEL_LOCUCION';
+                settingKey = 'dashboard_panel_locucion';
             } else if (id === 'btn_dash_refresh_tickets') {
                 built = await buildTicketsEmbed(interaction.guild);
+                panelType = 'tickets';
+                cfgKey = 'DASH_PANEL_TICKETS';
+                settingKey = 'dashboard_panel_tickets';
             } else {
                 return;
+            }
+
+            // Auto-vincular este mensaje como panel en vivo activo del servidor (soporta múltiples paneles de tickets)
+            if (panelType && interaction.guild && interaction.message) {
+                const gId = interaction.guild.id;
+                const newRef = { channelId: interaction.channelId, messageId: interaction.message.id };
+                if (panelType === 'tickets') {
+                    registerTicketPanelRef(gId, newRef.channelId, newRef.messageId).catch(() => {});
+                } else if (guildManager.isPrimaryGuild(gId)) {
+                    const cur = panelRefs[panelType];
+                    if (!cur || cur.channelId !== newRef.channelId || cur.messageId !== newRef.messageId) {
+                        panelRefs[panelType] = newRef;
+                        BotSetting.findOneAndUpdate(
+                            { key: settingKey },
+                            { key: settingKey, value: newRef },
+                            { upsert: true }
+                        ).catch(() => {});
+                    }
+                } else {
+                    const gCfg = guildManager.getGuildConfig(gId);
+                    const cur = gCfg[cfgKey];
+                    if (!cur || cur.channelId !== newRef.channelId || cur.messageId !== newRef.messageId) {
+                        guildManager.updateGuildConfig(gId, cfgKey, newRef).catch(() => {});
+                    }
+                }
             }
 
             const usesAtt = JSON.stringify(built.embed.toJSON()).includes('attachment://');
