@@ -335,6 +335,10 @@ function buildCategoryInheritedOverwrites(guild, parentCategory, openerId, botUs
                     deny: denyBits | PermissionFlagsBits.ViewChannel
                 });
             } else {
+                // Ignorar permisos huérfanos de roles eliminados (ej. bots antiguos como Ticket Tool)
+                if (ow.type === OverwriteType.Role && !guild.roles.cache.has(ow.id)) {
+                    continue;
+                }
                 overwriteMap.set(ow.id, {
                     id: ow.id,
                     type: ow.type,
@@ -530,6 +534,16 @@ function buildTicketPanelPayload(guild) {
     };
 }
 
+function isValidHumanNotifiableRole(guild, roleId) {
+    if (!guild || !roleId) return false;
+    if (roleId === guild.roles.everyone.id) return false;
+    const roleObj = guild.roles.cache.get(roleId);
+    if (!roleObj) return false;
+    if (roleObj.managed) return false;
+    if (/\bticket\s*tool\b/i.test(roleObj.name || '')) return false;
+    return true;
+}
+
 function resolveNotifiedRoleIds(guild, parentCategory, allowedRoleIdsOverride = null) {
     if (!guild) return [];
     const gCfg = guildManager.getGuildConfig(guild.id);
@@ -547,11 +561,7 @@ function resolveNotifiedRoleIds(guild, parentCategory, allowedRoleIdsOverride = 
     }
 
     const validAllowedRoles = allowedRoleIds
-        .filter(rid => {
-            if (rid === guild.roles.everyone.id) return false;
-            const roleObj = guild.roles.cache.get(rid);
-            return roleObj && !roleObj.managed;
-        })
+        .filter(rid => isValidHumanNotifiableRole(guild, rid))
         .sort((a, b) => {
             const posA = guild.roles.cache.get(a)?.position || 0;
             const posB = guild.roles.cache.get(b)?.position || 0;
@@ -594,11 +604,9 @@ function buildTicketWelcomeEmbed(guild, ticketData) {
         ? `> 🟢┃**Atendido por:** <@${ticketData.claimedById}>`
         : `> 🟡┃**Estado:** \`Esperando a un miembro del Staff\``;
 
-    const validNotifiedRoles = (ticketData.notifiedRoleIds || []).filter(id => {
-        if (!guild) return true;
-        const r = guild.roles.cache.get(id);
-        return r && !r.managed;
-    });
+    const validNotifiedRoles = (ticketData.notifiedRoleIds || []).filter(id =>
+        guild ? isValidHumanNotifiableRole(guild, id) : true
+    );
     const notifiedSection = validNotifiedRoles.length > 0
         ? `\n\n🔔┃**Equipo Notificado**\n${validNotifiedRoles.map(id => `> • <@&${id}>`).join('\n')}`
         : '';
@@ -2040,10 +2048,7 @@ function initTicketSystem(client) {
 
                         // Limpiar / recalcular roles notificados si había alguno borrado o faltaban
                         const storedRoles = Array.isArray(doc.notifiedRoleIds) ? doc.notifiedRoleIds : [];
-                        const hasInvalidRole = storedRoles.some(rid => {
-                            const r = guild.roles.cache.get(rid);
-                            return !r || r.managed;
-                        });
+                        const hasInvalidRole = storedRoles.some(rid => !isValidHumanNotifiableRole(guild, rid));
                         if (storedRoles.length === 0 || hasInvalidRole) {
                             const recomputed = resolveNotifiedRoleIds(guild, ch.parent);
                             if (recomputed.length > 0 || hasInvalidRole) {
@@ -2124,6 +2129,13 @@ function initTicketSystem(client) {
             }
         } catch (e) { }
     };
+
+    // 5. Si se elimina cualquier rol del servidor (ej. un bot antiguo), limpiar automáticamente ese @rol desconocido de tickets abiertos
+    client.on('roleDelete', async () => {
+        try {
+            setTimeout(() => syncExistingOpenTickets(0), 1500);
+        } catch (_) {}
+    });
 
     if (client.isReady()) {
         setTimeout(() => syncExistingOpenTickets(0), 3000);

@@ -189,9 +189,6 @@ module.exports = function initVerificacion(client) {
                     }
                     await guildManager.setGuildConfigKey(message.guild.id, 'MSG_VERIFICACION_ID', sent.id);
 
-                    // Poner la reacción oficial del bot (Tick Verde)
-                    await sent.react('✅').catch(() => {});
-
                     if (targetChannel.id !== message.channel.id) {
                         const info = await message.channel.send(`✅ **Panel de Verificación publicado correctamente en <#${targetChannel.id}>.**`).catch(() => null);
                         if (info) setTimeout(() => info.delete().catch(() => {}), 5000);
@@ -230,9 +227,9 @@ module.exports = function initVerificacion(client) {
                 }).catch(() => {});
             }
 
-            // Asegurar que el panel tiene el Tick Verde puesto únicamente por el bot
-            if (interaction.message) {
-                await interaction.message.react('✅').catch(() => {});
+            // Limpiar cualquier reacción residual del panel de verificación (sin reacciones del bot ni de usuarios)
+            if (interaction.message && interaction.message.reactions?.cache?.size > 0) {
+                interaction.message.reactions.removeAll().catch(() => {});
             }
 
             if (member.roles.cache.has(vCfg.roleId)) {
@@ -290,7 +287,9 @@ module.exports = function initVerificacion(client) {
                         embeds: [updatedEmbed],
                         components: [buildVerificationRow()]
                     }).catch(() => {});
-                    await interaction.message.react('✅').catch(() => {});
+                    if (interaction.message.reactions?.cache?.size > 0) {
+                        await interaction.message.reactions.removeAll().catch(() => {});
+                    }
                 } catch (e) { }
             }
 
@@ -327,11 +326,32 @@ module.exports = function initVerificacion(client) {
         }
     });
 
-    // 3. PROTECCIÓN DE REACCIONES: SOLO EL BOT PUEDE REACCIONAR EN EL MENSAJE DE VERIFICACIÓN
-    // Si cualquier usuario reacciona con cualquier emoji, el bot borra su reacción al instante.
+    // 3. PROTECCIÓN Y LIMPIEZA DE REACCIONES: CERO REACCIONES EN EL PANEL DE VERIFICACIÓN
+    // Limpiar cualquier reacción antigua del panel al arrancar el bot
+    const cleanExistingVerifyReactions = async () => {
+        try {
+            for (const guild of client.guilds.cache.values()) {
+                const vCfg = getGuildVerifyConfig(guild);
+                if (!vCfg.channelId || !vCfg.messageId) continue;
+                const ch = guild.channels.cache.get(vCfg.channelId) || await guild.channels.fetch(vCfg.channelId).catch(() => null);
+                if (!ch || !ch.isTextBased()) continue;
+                const msg = await ch.messages.fetch(vCfg.messageId).catch(() => null);
+                if (msg && msg.reactions?.cache?.size > 0) {
+                    await msg.reactions.removeAll().catch(() => {});
+                }
+            }
+        } catch (_) {}
+    };
+    if (client.isReady()) {
+        setTimeout(() => cleanExistingVerifyReactions(), 5000);
+    } else {
+        client.once('ready', () => setTimeout(() => cleanExistingVerifyReactions(), 5000));
+    }
+
+    // Si alguien intenta reaccionar con cualquier emoji en el mensaje de verificación, eliminarlo al instante.
     client.on('messageReactionAdd', async (reaction, user) => {
         try {
-            if (!user || user.bot) return;
+            if (!user) return;
 
             if (reaction.partial) {
                 await reaction.fetch().catch(() => null);
@@ -345,7 +365,7 @@ module.exports = function initVerificacion(client) {
 
             if (!isVerifyMessage) return;
 
-            // Eliminar inmediatamente la reacción puesta por el usuario
+            // Eliminar inmediatamente la reacción
             await reaction.users.remove(user.id).catch(() => {});
         } catch (err) { }
     });
