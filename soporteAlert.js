@@ -791,27 +791,50 @@ async function sendSanctionReport(guild, { reportType = 'TERCER_AVISO', motivo, 
         });
 
         guildManager.logGuild(guild, '📋', `Informe disciplinario verificado publicado (${reportType})`);
-
-        // Mover a los staffs al canal de STAFF AFK ÚNICAMENTE si ya se han emitido los 3 avisos completos
-        // Y SOLO a los staffs presentes en el canal concreto donde sonó el 3er aviso
-        const esTercerAvisoDisciplinario = reportType === 'TERCER_AVISO' && avisosEmitidos >= 3;
-        if (esTercerAvisoDisciplinario && staffsInvolucrados.length > 0) {
-            for (const staffMember of staffsInvolucrados) {
-                try {
-                    if (staffMember.voice && staffMember.voice.channelId) {
-                        if (vc.afkId && (!targetChannelId || staffMember.voice.channelId === targetChannelId)) {
-                            await staffMember.voice.setChannel(vc.afkId, 'Movido a STAFF AFK tras ignorar los avisos de soporte');
-                            guildManager.logGuild(guild, '🔀', `Staff ${staffMember.user ? staffMember.user.username : staffMember.id} movido a STAFF AFK tras 3 avisos`);
-                        }
-                    }
-                } catch (moveErr) {
-                    console.error(`⚠️ [SOPORTE ALERT] No se pudo mover a ${staffMember.id} a AFK:`, moveErr.message);
-                }
-            }
-        }
     } catch (err) {
         console.error('❌ [SOPORTE ALERT] Error enviando informe a canal de sanciones:', err.message);
     }
+}
+
+/**
+ * Mueve a TODOS los Staffs presentes en el canal donde se emitió el último aviso al canal STAFF AFK.
+ * Funciona tanto si el último aviso sonó en Soporte (1-5), en Sala de Staffs o en Staff en Rol.
+ */
+async function moveWarnedChannelStaffsToAfk(guild, targetChannel, vc) {
+    if (!guild || !targetChannel || !vc?.afkId) {
+        if (!vc?.afkId) {
+            console.warn(`⚠️ [SOPORTE ALERT] Canal STAFF AFK no configurado para ${guild?.name || guild?.id}. Usa !setvoz afk <ID_CANAL>.`);
+        }
+        return 0;
+    }
+
+    const afkChannel = guild.channels.cache.get(vc.afkId) || await guild.channels.fetch(vc.afkId).catch(() => null);
+    if (!afkChannel || !afkChannel.isVoiceBased()) {
+        console.warn(`⚠️ [SOPORTE ALERT] No se encontró el canal de voz STAFF AFK (${vc.afkId}) en ${guild.name}.`);
+        return 0;
+    }
+
+    // Obtener los miembros actuales del canal donde acaba de sonar el último aviso
+    const freshChannel = guild.channels.cache.get(targetChannel.id) || targetChannel;
+    const staffsToMove = freshChannel.members.filter(m =>
+        !m.user.bot &&
+        isMemberStaff(m) &&
+        m.voice?.channelId === freshChannel.id &&
+        m.voice.channelId !== afkChannel.id &&
+        !isStaffBusyAttendingCitizen(guild, m.id)
+    );
+
+    let movedCount = 0;
+    for (const [, staffMember] of staffsToMove) {
+        try {
+            await staffMember.voice.setChannel(afkChannel.id, `Movido a STAFF AFK tras el último aviso de soporte en ${freshChannel.name}`);
+            movedCount++;
+            guildManager.logGuild(guild, '🔀', `Staff ${staffMember.user ? staffMember.user.username : staffMember.id} movido de ${freshChannel.name} a STAFF AFK tras el último aviso`);
+        } catch (moveErr) {
+            console.error(`⚠️ [SOPORTE ALERT] No se pudo mover a ${staffMember.user?.username || staffMember.id} a STAFF AFK:`, moveErr.message);
+        }
+    }
+    return movedCount;
 }
 
 /**
@@ -947,8 +970,16 @@ async function checkWaitRoom(guild, client) {
                 });
             }
 
-            // Si es el 3er aviso: SOLO sancionar/mover a AFK si hay al menos 1 CIUDADANO REAL esperando
-            // Y los Staffs de ese canal realmente recibieron al menos 2 avisos previos sin acudir
+            // Al terminar el último aviso (3.º o posterior):
+            // 1. MOVER SIEMPRE a los Staffs que estén en ese canal donde se emitió el último aviso al canal STAFF AFK
+            //    (independientemente de si el informe disciplinario se envía o si es prueba, y tanto en Soporte como en Sala de Staffs)
+            let movedToAfkCount = 0;
+            if (state.staffAlertCount >= 3) {
+                movedToAfkCount = await moveWarnedChannelStaffsToAfk(guild, target.channel, vc);
+            }
+
+            // 2. Enviar informe disciplinario SOLO si hay al menos 1 CIUDADANO REAL esperando
+            //    y los Staffs de ese canal recibieron al menos 2 avisos previos sin acudir
             if (state.staffAlertCount >= 3 && !state.sanctionReportSent) {
                 // Filtrar SOLO ciudadanos reales (ignorar Staffs haciendo pruebas en Espera de Soporte)
                 const realCitizens = [];
@@ -987,6 +1018,11 @@ async function checkWaitRoom(guild, client) {
                         client: client
                     });
                 }
+            }
+
+            // Si ya movimos a AFK a los Staffs de este canal, reiniciar contador para que el siguiente canal libre reciba su ciclo 1->2->3 completo
+            if (movedToAfkCount > 0) {
+                state.staffAlertCount = 0;
             }
         }
     } else {

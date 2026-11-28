@@ -588,6 +588,64 @@ async function pruneDeletedTicketPanelRef(guildId, ref) {
     if (filtered.length !== list.length) {
         await guildManager.updateGuildConfig(guildId, 'DASH_PANEL_TICKETS_LIST', filtered).catch(() => {});
     }
+    if (gCfg.DASH_PANEL_TICKETS && gCfg.DASH_PANEL_TICKETS.channelId === ref.channelId && gCfg.DASH_PANEL_TICKETS.messageId === ref.messageId) {
+        await guildManager.updateGuildConfig(guildId, 'DASH_PANEL_TICKETS', filtered[0] || null).catch(() => {});
+    }
+}
+
+// Auto-descubre cualquier mensaje de Monitor de Tickets del bot en los canales de dashboards/tickets del servidor
+// (soluciona al instante si el panel estaba en otro canal como el de dashboards o si el ref antiguo fue borrado)
+const lastDiscoveryByGuild = new Map();
+async function autoDiscoverTicketMonitors(client, guild, { force = false } = {}) {
+    if (!client?.user || !guild) return [];
+    const gId = guild.id;
+    const now = Date.now();
+    if (!force && (now - (lastDiscoveryByGuild.get(gId) || 0)) < 60 * 1000) return [];
+    lastDiscoveryByGuild.set(gId, now);
+
+    const gCfg = guildManager.getGuildConfig(gId) || {};
+    const candidateChannelIds = new Set();
+    for (const ref of [gCfg.DASH_PANEL_TICKETS, gCfg.DASH_PANEL_SERVICIOS, gCfg.DASH_PANEL_LOCUCION, gCfg.DASH_PANEL_TOKENS, ...(Array.isArray(gCfg.DASH_PANEL_TICKETS_LIST) ? gCfg.DASH_PANEL_TICKETS_LIST : [])]) {
+        if (ref?.channelId) candidateChannelIds.add(String(ref.channelId));
+    }
+    if (guildManager.isPrimaryGuild(gId)) {
+        for (const ref of [panelRefs.tickets, panelRefs.servicios, panelRefs.locucion]) {
+            if (ref?.channelId) candidateChannelIds.add(String(ref.channelId));
+        }
+    }
+    if (gCfg.CHANNEL_TICKETS_ID) candidateChannelIds.add(String(gCfg.CHANNEL_TICKETS_ID));
+
+    // También incluir cualquier canal cuyo nombre contenga monitor/estado/dashboard/panel/bot/tickets-log
+    for (const ch of guild.channels.cache.values()) {
+        if (ch.type !== 0) continue;
+        if (/monitor|estado|dashboard|panel|status|vantex/i.test(ch.name || '')) {
+            candidateChannelIds.add(ch.id);
+        }
+    }
+
+    const foundRefs = [];
+    for (const chId of candidateChannelIds) {
+        try {
+            const ch = guild.channels.cache.get(chId) || await guild.channels.fetch(chId).catch(() => null);
+            if (!ch || !ch.isTextBased()) continue;
+            const msgs = await ch.messages.fetch({ limit: 25 }).catch(() => null);
+            if (!msgs) continue;
+            for (const m of msgs.values()) {
+                if (m.author?.id !== client.user.id) continue;
+                const hasTicketBtn = (m.components || []).some(row =>
+                    (row.components || []).some(c => c.customId === 'btn_dash_refresh_tickets')
+                );
+                const hasTicketAuthor = (m.embeds || []).some(e =>
+                    String(e.author?.name || '').includes('MONITOR DE TICKETS EN VIVO')
+                );
+                if (hasTicketBtn || hasTicketAuthor) {
+                    foundRefs.push({ channelId: ch.id, messageId: m.id });
+                    await registerTicketPanelRef(gId, ch.id, m.id);
+                }
+            }
+        } catch (_) {}
+    }
+    return foundRefs;
 }
 
 async function editPanelByRef(client, type, ref, extraOpts = {}) {
@@ -629,15 +687,16 @@ async function editPanelByRef(client, type, ref, extraOpts = {}) {
         } else if (!usesAtt) {
             editPayload.attachments = [];
         }
-        await msg.edit(editPayload).catch(err => {
-            if (type === 'tickets' && err?.code === 10008 && ch.guild) {
-                pruneDeletedTicketPanelRef(ch.guild.id, ref).catch(() => {});
-            } else {
-                console.error(`⚠️ [DASHBOARDS] Error editando panel ${type} (${ref.channelId}/${ref.messageId}):`, err.message);
-            }
-        });
+        await msg.edit(editPayload);
+        return true;
     } catch (e) {
-        console.error(`⚠️ [DASHBOARDS] Error en editPanelByRef(${type}):`, e.message);
+        if (type === 'tickets' && e?.code === 10008 && ref?.channelId) {
+            const ch = client.channels.cache.get(ref.channelId);
+            if (ch?.guild) pruneDeletedTicketPanelRef(ch.guild.id, ref).catch(() => {});
+        } else {
+            console.error(`⚠️ [DASHBOARDS] Error en editPanelByRef(${type}, ${ref.channelId}/${ref.messageId}):`, e.message);
+        }
+        return false;
     }
 }
 
@@ -648,8 +707,25 @@ async function editSavedPanel(client, type, targetGuildId = null, extraOpts = {}
 
     if (type === 'tickets') {
         if (targetGuildId) {
-            const refs = getTicketPanelRefsForGuild(targetGuildId);
-            await Promise.all(refs.map(ref => editPanelByRef(client, 'tickets', ref, extraOpts)));
+            let refs = getTicketPanelRefsForGuild(targetGuildId);
+            if (refs.length === 0) {
+                const g = client.guilds.cache.get(String(targetGuildId));
+                if (g) {
+                    await autoDiscoverTicketMonitors(client, g, { force: false });
+                    refs = getTicketPanelRefsForGuild(targetGuildId);
+                }
+            }
+            const results = await Promise.all(refs.map(ref => editPanelByRef(client, 'tickets', ref, extraOpts)));
+            // Si todos los refs guardados estaban borrados o ninguno se editó, auto-descubrir y reintentar 1 vez
+            if (results.every(r => r !== true)) {
+                const g = client.guilds.cache.get(String(targetGuildId));
+                if (g) {
+                    const discovered = await autoDiscoverTicketMonitors(client, g, { force: false });
+                    if (discovered.length > 0) {
+                        await Promise.all(discovered.map(ref => editPanelByRef(client, 'tickets', ref, extraOpts)));
+                    }
+                }
+            }
             return;
         }
         for (const guild of client.guilds.cache.values()) {
@@ -776,13 +852,21 @@ module.exports = function initStatusDashboards(client) {
         }
     });
 
-    // Sincronización inicial automática tras arrancar el bot
-    setTimeout(() => {
+    // Sincronización y auto-descubrimiento inicial al arrancar el bot (encuentra automáticamente los monitores activos en cada servidor)
+    const runStartupDiscoveryAndSync = async () => {
         if (!client.isReady()) return;
-        editSavedPanel(client, 'tickets');
-        editSavedPanel(client, 'locucion');
-        editSavedPanel(client, 'servicios');
-    }, 8000);
+        for (const guild of client.guilds.cache.values()) {
+            await autoDiscoverTicketMonitors(client, guild, { force: true }).catch(() => {});
+        }
+        await editSavedPanel(client, 'tickets').catch(() => {});
+        await editSavedPanel(client, 'locucion').catch(() => {});
+        await editSavedPanel(client, 'servicios').catch(() => {});
+    };
+    if (client.isReady()) {
+        setTimeout(() => runStartupDiscoveryAndSync(), 6000);
+    } else {
+        client.once('ready', () => setTimeout(() => runStartupDiscoveryAndSync(), 6000));
+    }
 
     // Respaldo periódico cada 60s (actualiza RAM, latencia, uptime y sincroniza todo sin rate limits)
     setInterval(() => {
