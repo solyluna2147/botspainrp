@@ -50,21 +50,39 @@ const descensosQueues = new Map();
 const batchTimeoutsAscensos = new Map();
 const batchTimeoutsDescensos = new Map();
 
-// Bloqueo temporal por usuario para evitar bucles
+// Bloqueo temporal por usuario para evitar bucles y duplicados en cambios de 2 clics
 const cooldownModifications = new Set();
+const memberRankSnapshot = new Map(); // `${guildId}:${userId}` -> rankObj | null
+const recentRemovedRank = new Map();  // `${guildId}:${userId}` -> { rank, at }
+const recentTransitions = new Map();  // `${guildId}:${userId}` -> { key, at }
+
+const PRIMARY_STAFF_ROLE_ID = '1538191116610838691';
+
+function getMainStaffRoleId(guildId, guild = null) {
+    if (!guildId) return '';
+    const cfg = guildManager.getGuildConfig(guildId) || {};
+    if (cfg.ROLE_STAFF_ID) return String(cfg.ROLE_STAFF_ID);
+    if (guildManager.isPrimaryGuild(guildId)) return PRIMARY_STAFF_ROLE_ID;
+    if (guild?.roles?.cache?.has('1506768698143408319')) return '1506768698143408319';
+    return '';
+}
 
 function getGuildRanksConfig(guildId, guild = null) {
-    if (!guildId || guildManager.isPrimaryGuild(guildId)) {
-        return {
-            ascensosChannelId: DEFAULT_CANAL_ASCENSOS_ID,
-            descensosChannelId: DEFAULT_CANAL_DESCENSOS_ID,
-            ranks: DEFAULT_STAFF_RANKS
-        };
-    }
-    const cfg = guildManager.getGuildConfig(guildId);
-    let ranks = Array.isArray(cfg.STAFF_RANKS_LIST) && cfg.STAFF_RANKS_LIST.length > 0
+    const cfg = guildManager.getGuildConfig(guildId) || {};
+    const customRanks = Array.isArray(cfg.STAFF_RANKS_LIST) && cfg.STAFF_RANKS_LIST.length > 0
         ? cfg.STAFF_RANKS_LIST.filter(r => r && r.id && r.level).sort((a, b) => a.level - b.level)
         : [];
+
+    if (!guildId || guildManager.isPrimaryGuild(guildId)) {
+        return {
+            ascensosChannelId: cfg.CHANNEL_ASCENSOS_ID || DEFAULT_CANAL_ASCENSOS_ID,
+            descensosChannelId: cfg.CHANNEL_DESCENSOS_ID || DEFAULT_CANAL_DESCENSOS_ID,
+            ranks: customRanks.length > 0 ? customRanks : DEFAULT_STAFF_RANKS,
+            mainStaffRoleId: getMainStaffRoleId(guildId, guild)
+        };
+    }
+
+    let ranks = customRanks;
 
     // Auto-detección de la jerarquía oficial de VilaCity RP por sus roles reales
     if (ranks.length === 0 && guild && (
@@ -77,7 +95,8 @@ function getGuildRanksConfig(guildId, guild = null) {
     return {
         ascensosChannelId: cfg.CHANNEL_ASCENSOS_ID || '',
         descensosChannelId: cfg.CHANNEL_DESCENSOS_ID || '',
-        ranks
+        ranks,
+        mainStaffRoleId: getMainStaffRoleId(guildId, guild)
     };
 }
 
@@ -109,14 +128,10 @@ async function flushAscensosBatch(client, guildId) {
             return;
         }
 
-        const firstRankId = ranks[0]?.id || '1538216635326931107';
         const embedDescLines = batch.map(item => {
             const oldRankId = item.oldRank ? item.oldRank.id : null;
-            if (oldRankId && oldRankId !== 'USER') {
+            if (oldRankId && oldRankId !== 'USER' && oldRankId !== item.newRank.id) {
                 return `<@${item.member.id}> *Asciendes de* <@&${oldRankId}> *a* <@&${item.newRank.id}>`;
-            }
-            if (guildManager.isPrimaryGuild(guildId)) {
-                return `<@${item.member.id}> *Asciendes de* <@&${firstRankId}> *a* <@&${item.newRank.id}>`;
             }
             return `<@${item.member.id}> *Asciendes a* <@&${item.newRank.id}>`;
         }).join('\n');
@@ -183,6 +198,29 @@ async function flushDescensosBatch(client, guildId) {
 function initStaffRanks(client) {
     console.log('🛡️ [STAFF RANKS] Inicializando detector automático de ascensos y descensos multi-servidor...');
 
+    // Pre-cargar miembros y guardar snapshot inicial de rangos para no perder cambios de Staffs nuevos ni sin cachear
+    const warmRankSnapshots = async () => {
+        for (const guild of client.guilds.cache.values()) {
+            try {
+                const { ranks } = getGuildRanksConfig(guild.id, guild);
+                if (!ranks || ranks.length === 0) continue;
+                await guild.members.fetch().catch(() => {});
+                for (const member of guild.members.cache.values()) {
+                    if (member.user?.bot) continue;
+                    const memberRanks = ranks.filter(r => member.roles.cache.has(r.id)).sort((a, b) => b.level - a.level);
+                    if (memberRanks.length > 0) {
+                        memberRankSnapshot.set(`${guild.id}:${member.id}`, memberRanks[0]);
+                    }
+                }
+            } catch (_) {}
+        }
+    };
+    if (client.isReady()) {
+        setTimeout(() => warmRankSnapshots().catch(() => {}), 3000);
+    } else {
+        client.once('ready', () => setTimeout(() => warmRankSnapshots().catch(() => {}), 3000));
+    }
+
     client.on('guildMemberUpdate', async (oldMember, newMember) => {
         try {
             if (!newMember || !newMember.guild || newMember.user.bot) return;
@@ -194,15 +232,43 @@ function initStaffRanks(client) {
             const userKey = `${guildId}:${newMember.id}`;
             if (cooldownModifications.has(userKey)) return;
 
-            const oldRanksInMember = ranks.filter(r => oldMember.roles.cache.has(r.id));
-            const newRanksInMember = ranks.filter(r => newMember.roles.cache.has(r.id));
+            const newRanksInMember = ranks.filter(r => newMember.roles.cache.has(r.id)).sort((a, b) => b.level - a.level);
+            let oldRanksInMember = oldMember?.roles?.cache
+                ? ranks.filter(r => oldMember.roles.cache.has(r.id)).sort((a, b) => b.level - a.level)
+                : [];
 
-            const addedRankRoles = newRanksInMember.filter(r => !oldMember.roles.cache.has(r.id));
-            const removedRankRoles = oldRanksInMember.filter(r => !newMember.roles.cache.has(r.id));
+            // Respaldo si oldMember venía parcial/sin cachear: usar el snapshot en memoria
+            const snapPrev = memberRankSnapshot.get(userKey) || null;
+            if (oldRanksInMember.length === 0 && snapPrev && !oldMember?.roles?.cache?.size) {
+                oldRanksInMember = [snapPrev];
+            }
+
+            const oldIds = new Set(oldRanksInMember.map(r => r.id));
+            const newIds = new Set(newRanksInMember.map(r => r.id));
+
+            const addedRankRoles = newRanksInMember.filter(r => !oldIds.has(r.id));
+            const removedRankRoles = oldRanksInMember.filter(r => !newIds.has(r.id));
+
+            // Actualizar snapshot vivo inmediatamente
+            if (newRanksInMember.length > 0) {
+                memberRankSnapshot.set(userKey, newRanksInMember[0]);
+            } else {
+                memberRankSnapshot.delete(userKey);
+            }
 
             if (addedRankRoles.length === 0 && removedRankRoles.length === 0) return;
 
+            const now = Date.now();
+            const isDuplicateTransition = (transKey) => {
+                const last = recentTransitions.get(userKey);
+                if (last && last.key === transKey && (now - last.at) < 15000) return true;
+                recentTransitions.set(userKey, { key: transKey, at: now });
+                return false;
+            };
+
             const enqueueAscenso = (item) => {
+                const tKey = `ASC:${item.oldRank?.id || 'USER'}->${item.newRank.id}`;
+                if (isDuplicateTransition(tKey)) return;
                 const q = ascensosQueues.get(guildId) || [];
                 q.push(item);
                 ascensosQueues.set(guildId, q);
@@ -211,6 +277,8 @@ function initStaffRanks(client) {
             };
 
             const enqueueDescenso = (item) => {
+                const tKey = `DESC:${item.oldRank.id}->${item.newRank.id}`;
+                if (isDuplicateTransition(tKey)) return;
                 const q = descensosQueues.get(guildId) || [];
                 q.push(item);
                 descensosQueues.set(guildId, q);
@@ -219,8 +287,17 @@ function initStaffRanks(client) {
             };
 
             if (addedRankRoles.length > 0) {
-                const highestAdded = addedRankRoles.sort((a, b) => b.level - a.level)[0];
-                const prevRank = oldRanksInMember.sort((a, b) => b.level - a.level)[0];
+                const highestAdded = addedRankRoles[0];
+                let prevRank = oldRanksInMember[0] || null;
+
+                // Si el admin hizo el cambio en 2 clics (primero quitó el rango viejo y <25s después puso el nuevo), recuperar el rango viejo
+                if (!prevRank) {
+                    const recentRem = recentRemovedRank.get(userKey);
+                    if (recentRem && (now - recentRem.at) < 25000 && recentRem.rank?.id !== highestAdded.id) {
+                        prevRank = recentRem.rank;
+                    }
+                }
+                recentRemovedRank.delete(userKey);
 
                 if (prevRank && prevRank.id !== highestAdded.id) {
                     if (highestAdded.level > prevRank.level) {
@@ -236,12 +313,16 @@ function initStaffRanks(client) {
                         isNewStaff: true
                     });
                 }
-            } else if (removedRankRoles.length > 0 && newRanksInMember.length > 0) {
-                const highestRemoved = removedRankRoles.sort((a, b) => b.level - a.level)[0];
-                const currentRemaining = newRanksInMember.sort((a, b) => b.level - a.level)[0];
-
-                if (currentRemaining.level < highestRemoved.level) {
-                    enqueueDescenso({ member: newMember, oldRank: highestRemoved, newRank: currentRemaining });
+            } else if (removedRankRoles.length > 0) {
+                const highestRemoved = removedRankRoles[0];
+                if (newRanksInMember.length > 0) {
+                    const currentRemaining = newRanksInMember[0];
+                    if (currentRemaining.level < highestRemoved.level) {
+                        enqueueDescenso({ member: newMember, oldRank: highestRemoved, newRank: currentRemaining });
+                    }
+                } else {
+                    // Guardar temporalmente por si el admin quitó primero el rol viejo para poner el nuevo en el siguiente clic
+                    recentRemovedRank.set(userKey, { rank: highestRemoved, at: now });
                 }
             }
         } catch (err) {
@@ -257,7 +338,7 @@ function initStaffRanks(client) {
         const cmd = args[0]?.toLowerCase();
 
         if (['!staff-estado', '!staff-test', '!ascensos-estado', '!verrangos'].includes(cmd)) {
-            const { ascensosChannelId, descensosChannelId, ranks } = getGuildRanksConfig(gId, message.guild);
+            const { ascensosChannelId, descensosChannelId, ranks, mainStaffRoleId } = getGuildRanksConfig(gId, message.guild);
             const v = guildManager.resolveGuildVisuals(gId);
             const cAsc = ascensosChannelId ? message.guild.channels.cache.get(ascensosChannelId) : null;
             const cDesc = descensosChannelId ? message.guild.channels.cache.get(descensosChannelId) : null;
@@ -268,6 +349,7 @@ function initStaffRanks(client) {
             return message.reply({
                 content: `🛡️ **Sistema Automático de Ascensos y Descensos | ${v.name}**\n` +
                     `> 🟢 **Estado:** ACTIVO y escuchando cambios de roles en tiempo real.\n` +
+                    `> 🪪 **Rol Staff Principal:** ${mainStaffRoleId ? `<@&${mainStaffRoleId}> (\`${mainStaffRoleId}\`)` : '❌ No configurado (`!setrol staff @rol`)'}\n` +
                     `> 📈 **Canal Ascensos:** ${cAsc ? `<#${cAsc.id}>` : '❌ No configurado (`!setascensos #canal`)'}\n` +
                     `> 📉 **Canal Descensos:** ${cDesc ? `<#${cDesc.id}>` : '❌ No configurado (`!setdescensos #canal`)'}\n` +
                     `> 📊 **Rangos Monitoreados (${ranks.length}):**\n${ranksPreview}`

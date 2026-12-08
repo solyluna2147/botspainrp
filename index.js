@@ -3901,9 +3901,10 @@ function buildWelcomeEmbed(member, guild) {
     const welcomeEmbed = new EmbedBuilder()
         .setColor(v.color)
         .setAuthor({
-            name: `¡TE DAMOS LA BIENVENIDA A ${v.name}!`,
+            name: `BIENVENIDA OFICIAL | ${v.name}`,
             iconURL: v.logoUrl
         })
+        .setTitle(`🎉 ¡BIENVENID@ A LA COMUNIDAD DE ${v.name}!`)
         .setThumbnail(v.logoUrl)
         .setDescription(
             `\u200B\n` +
@@ -3970,6 +3971,62 @@ async function sendWelcomeMessage(member) {
         console.log(`✨ [BIENVENIDA] Notificación de bienvenida enviada para ${member.user?.tag || member.id} en #${targetChannel.name}`);
     } catch (err) {
         console.error('❌ [BIENVENIDAS] Error al enviar mensaje de bienvenida:', err);
+    }
+}
+
+async function syncExistingWelcomeMessages() {
+    try {
+        for (const guild of client.guilds.cache.values()) {
+            const guildCfg = guildManager.getGuildConfig(guild.id) || {};
+            const chId = guildCfg.CHANNEL_BIENVENIDAS_ID;
+            if (!chId) continue;
+
+            const ch = guild.channels.cache.get(chId) || await client.channels.fetch(chId).catch(() => null);
+            if (!ch || !ch.isTextBased()) continue;
+
+            const v = guildManager.resolveGuildVisuals(guild.id, 'bienvenida');
+            const newAuthorName = `BIENVENIDA OFICIAL | ${v.name}`;
+            const newTitle = `🎉 ¡BIENVENID@ A LA COMUNIDAD DE ${v.name}!`;
+
+            let lastId = null;
+            let editedCount = 0;
+            // Revisar hasta las últimas 200 bienvenidas del canal (2 lotes de 100)
+            for (let batch = 0; batch < 2; batch++) {
+                const fetchOpts = { limit: 100 };
+                if (lastId) fetchOpts.before = lastId;
+                const msgs = await ch.messages.fetch(fetchOpts).catch(() => null);
+                if (!msgs || msgs.size === 0) break;
+                lastId = msgs.last()?.id || null;
+
+                for (const msg of msgs.values()) {
+                    if (msg.author?.id !== client.user?.id || !msg.editable) continue;
+                    const oldEmb = msg.embeds?.[0];
+                    if (!oldEmb) continue;
+                    const curAuthor = String(oldEmb.author?.name || '');
+                    const curTitle = String(oldEmb.title || '');
+                    const isWelcomeEmbed = curAuthor.startsWith('¡TE DAMOS LA BIENVENIDA A')
+                        || (curAuthor === newAuthorName && curTitle !== newTitle);
+                    if (!isWelcomeEmbed) continue;
+
+                    const updated = EmbedBuilder.from(oldEmb)
+                        .setAuthor({
+                            name: newAuthorName,
+                            ...(oldEmb.author?.iconURL ? { iconURL: oldEmb.author.iconURL } : {})
+                        })
+                        .setTitle(newTitle);
+
+                    await msg.edit({ embeds: [updated] }).catch(() => {});
+                    editedCount++;
+                    await new Promise(r => setTimeout(r, 450));
+                }
+                if (msgs.size < 100) break;
+            }
+            if (editedCount > 0) {
+                guildManager.logGuild(guild, '✨', `Actualizado el título en ${editedCount} bienvenida(s) anteriores en #${ch.name}`);
+            }
+        }
+    } catch (err) {
+        console.error('⚠️ [BIENVENIDAS] Error sincronizando bienvenidas anteriores:', err.message);
     }
 }
 
@@ -7167,12 +7224,18 @@ client.on('messageCreate', async (message) => {
             }
             const gId = message.guild?.id;
             const gVis = guildManager.resolveGuildVisuals(gId);
+            const mainRoleId = resolveMainStaffRoleId(message.guild);
+            if (message.guild) {
+                await syncStaffListFromRole(message.guild, true).catch(() => {});
+            }
             const data = getStaffRatingsData(gId);
             const staffList = data.staffList || [];
 
-            let desc = '';
+            let desc = mainRoleId
+                ? `> 🪪 **Rol Staff sincronizado automáticamente:** <@&${mainRoleId}> (\`${mainRoleId}\`)\n> 👥 **Total Staffs activos:** \`${staffList.length}\`\n\n`
+                : '';
             if (staffList.length === 0) {
-                desc = 'ℹ️ No hay Staffs registrados en este servidor. Usa `!addstaff @usuario`';
+                desc += 'ℹ️ No hay ningún miembro con el rol de Staff configurado en este servidor.';
             } else {
                 for (let i = 0; i < staffList.length; i++) {
                     const sId = staffList[i];
@@ -7187,9 +7250,9 @@ client.on('messageCreate', async (message) => {
 
             const staffListEmbed = new EmbedBuilder()
                 .setColor(gVis.color)
-                .setTitle(`🛡️ Lista de Staffs Valorables • ${gVis.name}`)
-                .setDescription(desc)
-                .setFooter({ text: `${gVis.name} • Usa !addstaff y !delstaff para configurar` });
+                .setTitle(`🛡️ Lista de Staffs Activos • ${gVis.name}`)
+                .setDescription(desc.slice(0, 4000))
+                .setFooter({ text: `${gVis.name} • Sincronización automática por rol Staff (sin comandos manuales)` });
 
             const listMsg = await message.channel.send({ embeds: [staffListEmbed] }).catch(() => null);
             if (listMsg) setTimeout(() => listMsg.delete().catch(() => { }), 15000);
@@ -11655,6 +11718,9 @@ async function startBot() {
         for (const guild of client.guilds.cache.values()) {
             await syncStaffListFromRole(guild, true).catch(() => {});
         }
+
+        // Actualizar automáticamente el título en todas las bienvenidas anteriores del canal (conservando todos sus datos)
+        setTimeout(() => { syncExistingWelcomeMessages().catch(() => {}); }, 6000);
     });
 
     // Auto-sincronización en tiempo real: cuando alguien recibe o pierde el rol principal de Staff (EQUIPO DEL STAFF)
