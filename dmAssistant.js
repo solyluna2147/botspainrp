@@ -191,14 +191,10 @@ function buildOwnerLiveContext(client) {
     }
 }
 
-async function sendChunkedDmMessage(message, text) {
+async function sendChunkedDmMessage(message, text, { isOwner = false } = {}) {
     const clean = String(text || '').trim();
     if (!clean) return;
-    const MAX_LEN = 1920;
-    if (clean.length <= MAX_LEN) {
-        await message.reply({ content: clean }).catch(() => {});
-        return;
-    }
+    const MAX_LEN = 3900;
 
     const chunks = [];
     let remaining = clean;
@@ -212,11 +208,42 @@ async function sendChunkedDmMessage(message, text) {
     }
     if (remaining) chunks.push(remaining);
 
+    const authorLabel = isOwner ? 'VANTEX • MODO OWNER' : 'VANTEX • ASISTENTE INTELIGENTE';
+    const baseFooter = isOwner
+        ? 'VANTEX • Modo Owner'
+        : 'VANTEX • Escribe "!demo" para probar los sistemas en vivo';
+
     for (let i = 0; i < chunks.length; i++) {
-        if (i === 0) {
-            await message.reply({ content: chunks[i] }).catch(() => {});
+        const logoAtt = getLogoAttachment();
+        const logoUrl = logoAtt ? 'attachment://vantex_logo.png' : undefined;
+        const isFirst = i === 0;
+
+        const embed = new EmbedBuilder()
+            .setColor(0xD900FF)
+            .setAuthor({
+                name: authorLabel,
+                iconURL: logoUrl
+            })
+            .setDescription(chunks[i])
+            .setFooter({
+                text: chunks.length > 1
+                    ? `${baseFooter} (${i + 1}/${chunks.length})`
+                    : baseFooter,
+                iconURL: logoUrl
+            })
+            .setTimestamp();
+
+        if (logoUrl) embed.setThumbnail(logoUrl);
+
+        const payload = {
+            embeds: [embed],
+            files: logoAtt ? [logoAtt] : []
+        };
+
+        if (isFirst) {
+            await message.reply(payload).catch(() => {});
         } else {
-            await message.channel.send({ content: chunks[i] }).catch(() => {});
+            await message.channel.send(payload).catch(() => {});
         }
     }
 }
@@ -1368,13 +1395,42 @@ function buildOpenDemosButtonRow() {
     );
 }
 
-// Helper estilo bot de Telegram: edita SIEMPRE el mismo mensaje limpiando texto/adjuntos previos
+// Helper estilo bot de Telegram: edita SIEMPRE el mismo mensaje limpiando texto/adjuntos previos y asegurando logo VANTEX en todos los embeds
 async function updateDemoMessage(interaction, payload) {
+    const embeds = Array.isArray(payload.embeds) ? [...payload.embeds] : [];
+    const files = Array.isArray(payload.files) ? [...payload.files] : [];
+
+    // Asegurar que todos los embeds de demo incluyan el logo de VANTEX si no tienen ya icono/thumbnail propio
+    const logoAtt = getLogoAttachment();
+    if (logoAtt && embeds.length > 0) {
+        const logoUrl = 'attachment://vantex_logo.png';
+        const hasLogoFile = files.some(f => f && f.name === 'vantex_logo.png');
+        let usedLogo = hasLogoFile;
+        for (const emb of embeds) {
+            if (!emb || !emb.data) continue;
+            if (!emb.data.thumbnail) {
+                emb.setThumbnail(logoUrl);
+                usedLogo = true;
+            }
+            if (emb.data.author && !emb.data.author.icon_url) {
+                emb.setAuthor({ name: emb.data.author.name, iconURL: logoUrl });
+                usedLogo = true;
+            }
+            if (emb.data.footer && !emb.data.footer.icon_url) {
+                emb.setFooter({ text: emb.data.footer.text, iconURL: logoUrl });
+                usedLogo = true;
+            }
+        }
+        if (usedLogo && !hasLogoFile) {
+            files.push(logoAtt);
+        }
+    }
+
     const cleanPayload = {
         content: payload.content !== undefined ? payload.content : '',
-        embeds: payload.embeds || [],
+        embeds,
         components: payload.components || [],
-        files: payload.files || [],
+        files,
         attachments: []
     };
     try {
@@ -1526,7 +1582,7 @@ async function fetchLiveWeatherContext(userMessage) {
     return '';
 }
 
-async function queryDmAI(userId, userMessage, client = null) {
+async function queryDmAI(userId, userMessage, client = null, authorName = '') {
     const apiKeys = getConfiguredApiKeys();
     if (apiKeys.length === 0) return null;
 
@@ -1558,18 +1614,20 @@ async function queryDmAI(userId, userMessage, client = null) {
     let systemPrompt;
     if (ownerMode) {
         const liveContext = buildOwnerLiveContext(client);
+        const ownerDisplay = (authorName || '').trim() || 'jefe';
         systemPrompt =
-            'MODO OWNER DIRECTO Y SIN FILTROS ACTIVADO.\n' +
-            `Estás hablando por Mensaje Directo (DM) privado directamente con TU CREADOR Y DUEÑO (Discord ID verificado: ${userId}).\n` +
+            'MODO OWNER DIRECTO Y NATURAL.\n' +
+            `Estás hablando en privado por DM con tu dueño y creador (${ownerDisplay}).\n` +
             `FECHA Y HORA ACTUAL EN ESPAÑA: ${fechaHoraEs}.\n` +
             weatherContext +
             liveContext + '\n' +
-            'PERSONALIDAD Y FORMA DE RESPONDER AL OWNER (COMO UN CO-DESARROLLADOR EXPERTO DE CONFIANZA):\n' +
-            '1. CERO FILTROS DE CONFIDENCIALIDAD CON EL OWNER: Él es el creador y dueño real del bot. Puedes hablar abiertamente y con total transparencia técnica sobre el código, módulos (.js), servidores reales (Vallecas RP, VilaCity RP), IDs de canales/roles, bases de datos MongoDB (spainrp_db, vilacityrp_db), Railway, Groq, modelos, APIs, assets, configuración real y estado en vivo.\n' +
-            '2. CERO DISCURSO COMERCIAL NI RELLENO: No le vendas el bot ni le digas "tu servidor" de forma genérica ni le mandes a pulsar botones de demo. Háblale directo, claro, natural, en español de España y al grano — exactamente como su asistente técnico personal.\n' +
-            '3. PRECISIÓN ABSOLUTA EN COMANDOS DEL BOT: Cuando te pregunte por un comando del bot que no recuerde (o cómo configurar algo en Vallecas RP o VilaCity RP), responde SIEMPRE usando ÚNICAMENTE los comandos reales verificados de la referencia de abajo y la configuración en vivo de arriba. NUNCA inventes comandos ni parámetros que no existan. Si un dato concreto (ej. una categoría o ID) aparece en "Config activa", dáselo exacto.\n' +
-            '4. TODOTERRENO SIN LIMITACIONES: Además de ser experto absoluto en este bot (VANTEX) y en FiveM/txAdmin/Lua/JS/Discord.js/MongoDB/Railway, ayúdale perfecto en CUALQUIER otra cosa que te pregunte: problemas de PC/Windows/hardware/Steam, programación, scripts, redacción, dudas técnicas, consejos o temas del día a día.\n' +
-            '5. FORMATO LIMPIO PARA DISCORD: Usa negritas, bloques de código y listas cortas y claras para que pueda copiar comandos o código con un clic. Sé conciso pero completo y sin fallos.\n\n' +
+            'CÓMO TIENES QUE HABLARLE (SÚPER IMPORTANTE — HUMANO Y CERCANO, CERO ROBÓTICO):\n' +
+            '1. HABLA COMO UNA PERSONA REAL Y CERCANA (ESPAÑOL DE ESPAÑA): Tono natural, directo, cercano y de confianza, como un colega programador que lleva el bot con él. PROHIBIDO soltar frases robóticas como "Según mi configuración de acceso directo...", "Eres 418558256840179722" ni ponerte a recitar tu arquitectura, bases de datos o APIs si nadie te lo ha preguntado.\n' +
+            '2. NO SUELTES IDs NUMÉRICOS SIN QUE TE LOS PIDAN: NUNCA digas su Discord ID numérico ni pegues IDs largos de servidores, canales o roles en medio de una conversación normal. Solo muestra una ID numérica si él te pregunta expresamente por ella (ej. "¿cuál es la ID del canal de logs?"). Si te pregunta "quién soy?", responde de forma humana y natural (por ejemplo reconociéndole como tu creador/dueño y usando su nombre).\n' +
+            '3. SIN FILTROS CUANDO SÍ PREGUNTE ALGO TÉCNICO: Si te pregunta por módulos (.js), servidores (Vallecas RP, VilaCity RP), MongoDB, Railway, Groq, assets o el estado en vivo, responde con total transparencia técnica y al grano, sin nada de confidencialidad ni discurso comercial.\n' +
+            '4. PRECISIÓN ABSOLUTA EN COMANDOS DEL BOT: Cuando te pida un comando que no recuerde o cómo configurar algo en Vallecas RP / VilaCity RP, responde SIEMPRE usando ÚNICAMENTE los comandos reales verificados de abajo (NUNCA inventes comandos ni parámetros). Dale el comando listo para copiar.\n' +
+            '5. TODOTERRENO PARA CUALQUIER TEMA: Además de dominar VANTEX y FiveM/txAdmin/Lua/JS/Discord.js/MongoDB/Railway, ayúdale igual de bien y natural con cualquier cosa que te pregunte (PC, Windows, código, textos, dudas diarias, etc.).\n' +
+            '6. CONCISO Y CLARO: Ve al grano, sin paja ni listas eternas salvo que te pida una explicación completa.\n\n' +
             OWNER_TECHNICAL_KNOWLEDGE;
     } else {
         systemPrompt =
@@ -1657,16 +1715,20 @@ function isAskingToClearChat(text) {
 }
 
 function buildClearChatConfirmPayload() {
+    const logoAtt = getLogoAttachment();
+    const logoUrl = logoAtt ? 'attachment://vantex_logo.png' : undefined;
+
     const embed = new EmbedBuilder()
         .setColor(0xE74C3C)
-        .setAuthor({ name: 'LIMPIEZA DE CHAT POR DM' })
+        .setAuthor({ name: 'VANTEX • LIMPIEZA DE CHAT POR DM', iconURL: logoUrl })
         .setTitle('🧹 ¿ESTÁS SEGURO DE BORRAR EL CHAT?')
         .setDescription(
             `Esta acción eliminará **todos los mensajes enviados por mí** en este chat privado y reiniciará la memoria de nuestra conversación.\n\n` +
             `ℹ️ *Por privacidad de Discord, los bots solo pueden eliminar sus propios mensajes (los tuyos permanecerán intactos).*`
         )
-        .setFooter({ text: 'Confirma abajo si deseas continuar' })
+        .setFooter({ text: 'VANTEX • Confirma abajo si deseas continuar', iconURL: logoUrl })
         .setTimestamp();
+    if (logoUrl) embed.setThumbnail(logoUrl);
 
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
@@ -1681,7 +1743,7 @@ function buildClearChatConfirmPayload() {
             .setEmoji('❌')
     );
 
-    return { embeds: [embed], components: [row] };
+    return { embeds: [embed], files: logoAtt ? [logoAtt] : [], components: [row] };
 }
 
 module.exports = function initDmAssistant(client) {
@@ -1736,12 +1798,13 @@ module.exports = function initDmAssistant(client) {
                 }
 
                 // Cualquier otra pregunta del Owner va directa a la IA sin filtros ni intercepciones comerciales
-                const aiReply = await queryDmAI(message.author.id, text, client);
-                if (aiReply) {
-                    await sendChunkedDmMessage(message, aiReply);
-                } else {
-                    await message.reply('⚠️ Ahora mismo fallaron todos los núcleos de Groq (rate limit o API keys). Inténtalo en unos segundos.').catch(() => {});
-                }
+                const ownerName = message.author.globalName || message.author.displayName || message.author.username || '';
+                const aiReply = await queryDmAI(message.author.id, text, client, ownerName);
+                await sendChunkedDmMessage(
+                    message,
+                    aiReply || '⚠️ Ahora mismo fallaron todos los núcleos de Groq (rate limit o API keys). Inténtalo en unos segundos.',
+                    { isOwner: true }
+                );
                 return;
             }
 
@@ -1767,32 +1830,13 @@ module.exports = function initDmAssistant(client) {
                 return;
             }
 
-            // 3. Cualquier duda específica o conversación -> Respuesta interactiva con IA
+            // 3. Cualquier duda específica o conversación -> Respuesta interactiva con IA en Embed VANTEX
             const aiReply = await queryDmAI(message.author.id, text, client);
-            const logoAtt = getLogoAttachment();
-            const logoUrl = logoAtt ? 'attachment://vantex_logo.png' : undefined;
-
-            const embed = new EmbedBuilder()
-                .setColor(0xD900FF)
-                .setAuthor({
-                    name: 'VANTEX • ASISTENTE INTELIGENTE',
-                    iconURL: logoUrl
-                })
-                .setThumbnail(logoUrl)
-                .setDescription(
-                    aiReply ||
-                    'Ahora mismo no he podido procesar tu consulta. Si quieres ver todo lo que puedo hacer por tu servidor, escríbeme **"¿qué puedes hacer?"** y te enseño el catálogo completo.'
-                )
-                .setFooter({
-                    text: 'VANTEX • Escribe "!demo" para probar los sistemas en vivo',
-                    iconURL: logoUrl
-                })
-                .setTimestamp();
-
-            await message.reply({
-                embeds: [embed],
-                files: logoAtt ? [logoAtt] : []
-            }).catch(() => {});
+            await sendChunkedDmMessage(
+                message,
+                aiReply || 'Ahora mismo no he podido procesar tu consulta. Si quieres ver todo lo que puedo hacer por tu servidor, escríbeme **"¿qué puedes hacer?"** y te enseño el catálogo completo.',
+                { isOwner: false }
+            );
         } catch (err) {
             console.error('⚠️ [DM ASSISTANT Error]:', err.message);
         }
@@ -1806,11 +1850,17 @@ module.exports = function initDmAssistant(client) {
 
             // 0) Confirmación / Cancelación de limpieza de chat DM
             if (interaction.isButton() && interaction.customId === 'dm_clear_cancel') {
+                const logoAtt = getLogoAttachment();
+                const logoUrl = logoAtt ? 'attachment://vantex_logo.png' : undefined;
                 const cancelEmbed = new EmbedBuilder()
                     .setColor(0x95A5A6)
+                    .setAuthor({ name: 'VANTEX • LIMPIEZA DE CHAT', iconURL: logoUrl })
                     .setTitle('❌ Limpieza cancelada')
-                    .setDescription('No se ha eliminado ningún mensaje del chat.');
-                await interaction.update({ content: '', embeds: [cancelEmbed], components: [] }).catch(() => {});
+                    .setDescription('No se ha eliminado ningún mensaje del chat.')
+                    .setFooter({ text: 'VANTEX', iconURL: logoUrl })
+                    .setTimestamp();
+                if (logoUrl) cancelEmbed.setThumbnail(logoUrl);
+                await interaction.update({ content: '', embeds: [cancelEmbed], files: logoAtt ? [logoAtt] : [], attachments: [], components: [] }).catch(() => {});
                 setTimeout(() => {
                     interaction.message?.delete().catch(() => {});
                 }, 5000);
@@ -1818,11 +1868,17 @@ module.exports = function initDmAssistant(client) {
             }
 
             if (interaction.isButton() && interaction.customId === 'dm_clear_confirm') {
+                const logoAttW = getLogoAttachment();
+                const logoUrlW = logoAttW ? 'attachment://vantex_logo.png' : undefined;
                 const workingEmbed = new EmbedBuilder()
                     .setColor(0xF1C40F)
+                    .setAuthor({ name: 'VANTEX • LIMPIEZA DE CHAT', iconURL: logoUrlW })
                     .setTitle('🧹 Limpiando el chat...')
-                    .setDescription('Eliminando todos mis mensajes de este DM, espera unos segundos...');
-                await interaction.update({ content: '', embeds: [workingEmbed], components: [] }).catch(() => {});
+                    .setDescription('Eliminando todos mis mensajes de este DM, espera unos segundos...')
+                    .setFooter({ text: 'VANTEX', iconURL: logoUrlW })
+                    .setTimestamp();
+                if (logoUrlW) workingEmbed.setThumbnail(logoUrlW);
+                await interaction.update({ content: '', embeds: [workingEmbed], files: logoAttW ? [logoAttW] : [], attachments: [], components: [] }).catch(() => {});
 
                 let deletedCount = 0;
                 const channel = interaction.channel || await interaction.user.createDM().catch(() => null);
@@ -1848,14 +1904,20 @@ module.exports = function initDmAssistant(client) {
                 // Reiniciar también la memoria de conversación IA de este usuario en DM
                 dmHistories.delete(interaction.user.id);
 
+                const logoAttD = getLogoAttachment();
+                const logoUrlD = logoAttD ? 'attachment://vantex_logo.png' : undefined;
                 const doneEmbed = new EmbedBuilder()
                     .setColor(0x2ECC71)
+                    .setAuthor({ name: 'VANTEX • LIMPIEZA DE CHAT', iconURL: logoUrlD })
                     .setTitle('✨ ¡Chat limpiado correctamente!')
                     .setDescription(
                         `Se han eliminado **${deletedCount}** mensaje(s) míos y se ha reiniciado nuestra conversación.\n` +
                         `*(Este aviso desaparecerá automáticamente en 5 segundos).*`
-                    );
-                await interaction.message?.edit({ content: '', embeds: [doneEmbed], components: [] }).catch(() => {});
+                    )
+                    .setFooter({ text: 'VANTEX', iconURL: logoUrlD })
+                    .setTimestamp();
+                if (logoUrlD) doneEmbed.setThumbnail(logoUrlD);
+                await interaction.message?.edit({ content: '', embeds: [doneEmbed], files: logoAttD ? [logoAttD] : [], attachments: [], components: [] }).catch(() => {});
                 setTimeout(() => {
                     interaction.message?.delete().catch(() => {});
                 }, 5000);
@@ -2149,9 +2211,16 @@ module.exports = function initDmAssistant(client) {
                         .setStyle(ButtonStyle.Primary)
                         .setEmoji('🎮')
                 );
+                const pickEmbed = new EmbedBuilder()
+                    .setColor(0xD900FF)
+                    .setAuthor({ name: 'VANTEX • PLANTILLAS OFICIALES' })
+                    .setTitle('📂 SELECCIONA UNA PLANTILLA OFICIAL')
+                    .setDescription('Elige en el menú desplegable de abajo la plantilla que quieres previsualizar.')
+                    .setFooter({ text: 'VANTEX • Gestión de Postulaciones' })
+                    .setTimestamp();
                 await updateDemoMessage(interaction, {
-                    content: '📂 **Selecciona la plantilla oficial que quieres previsualizar:**',
-                    embeds: [],
+                    content: '',
+                    embeds: [pickEmbed],
                     components: [new ActionRowBuilder().addComponents(menu), backRow]
                 });
                 return;
