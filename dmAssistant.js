@@ -8,6 +8,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const mongoose = require('mongoose');
+const guildManager = require('./guildManager');
 const {
     EmbedBuilder,
     AttachmentBuilder,
@@ -20,15 +22,204 @@ const {
     TextInputStyle
 } = require('discord.js');
 
+// Cuentas exclusivas del Owner / Creador del bot (acceso sin filtros por DM)
+const OWNER_IDS = new Set([
+    '418558256840179722',
+    '1308814761269395527'
+]);
+
+function isBotOwner(userId) {
+    return !!userId && OWNER_IDS.has(String(userId));
+}
+
 const GROQ_MODELS = [
     'qwen/qwen3.8-27b',
     'openai/gpt-oss-120b',
     'openai/gpt-oss-20b'
 ];
 
-// Memoria de conversación por usuario en DM (se limpia tras 30 min de inactividad)
+// Memoria de conversación por usuario en DM (30 min normal, 2 horas para el Owner)
 const dmHistories = new Map(); // userId -> { messages: [{role, content}], lastAt: number }
-const dmCooldown = new Map();  // userId -> timestamp (anti-spam suave 2s)
+const dmCooldown = new Map();  // userId -> timestamp
+
+// ==========================================
+// BASE TÉCNICA COMPLETA Y SIN FILTROS (EXCLUSIVA PARA EL OWNER POR DM)
+// NUNCA SE ENVÍA NI SE EXPONE A USUARIOS NORMALES
+// ==========================================
+const OWNER_TECHNICAL_KNOWLEDGE = `
+ARQUITECTURA INTERNA REAL DE VANTEX (BOT WL):
+- Stack: Node.js + discord.js v14 + MongoDB Atlas (Mongoose) + Express (panel web 24/7) + Groq API (rotación multi-key con qwen/qwen3.8-27b, openai/gpt-oss-120b, openai/gpt-oss-20b) + ElevenLabs / Edge TTS + txBridge local HTTP/WS para FiveM/txAdmin.
+- Hosting: Railway (subes los archivos editados a GitHub y Railway redespliega automáticamente).
+- Multi-servidor (guildManager.js):
+  * Servidor principal: VALLECAS RP (guildId: 1517530847937564815, DB: spainrp_db, Rol Staff por defecto: 1538191116610838691, carpeta de imágenes: assets/).
+  * Servidor secundario: VILACITY RP (guildId: 1504135102639112423, DB dedicada: vilacityrp_db, Rol Staff por defecto: 1506768698143408319, carpeta de imágenes: assets/VilacityRP/).
+  * Cuentas Owner del bot: 418558256840179722 y 1308814761269395527.
+
+MÓDULOS PRINCIPALES DEL PROYECTO:
+- index.js: núcleo del bot (Whitelist + Anti-IA, Sanciones, Eventos, Valoraciones, Top Staff, Streamers/Directos, Plantillas, Bienvenidas, Estado FiveM, Panel Admin, Música, Utilidades).
+- guildManager.js: gestión multi-servidor, perfiles MongoDB, DB dedicada por servidor, banners/logos/colores por servidor (BANNER_TYPES).
+- ticketSystem.js: sistema avanzado de tickets multi-servidor con 10 categorías, formularios modales, reclamar/transferir/añadir/quitar usuario, cerrar con historial interactivo sin .txt, limpieza de roles borrados.
+- ticketAssistant.js: asistente IA automático dentro de tickets cuando aún no entra un Staff.
+- statusDashboards.js: paneles auto-actualizables en tiempo real (Servicios, Locución/Voz, Monitor de Tickets con actualización instantánea a 0ms).
+- verificacion.js: panel de verificación con botón y auto-limpieza de reacciones.
+- soporteAlert.js: locución de voz en Espera de Soporte, avisos 1/2/3 en salas de Staff, movimiento automático de Staffs inactivos a STAFF AFK tras el 3er aviso e informe.
+- staffRanks.js: detector automático de ascensos y descensos de Staff, memoria de cambios de rol y sincronización con !staffs.
+- consultasAI.js: consultas de normativa con IA (canal Staff y canal Usuarios), monitor de tokens y aprendizaje.
+- dmAssistant.js: este mismo asistente por DM (modo comercial con confidencialidad estricta para usuarios normales + modo Owner sin filtros para ti).
+- txAdmin/ (index.js, txPanels.js, txAiEngine.js, txDemoSandbox.js) + txBridge/ (bridge.js, txClient.js, txReaders.js): centro de control FiveM/txAdmin en Discord con botones, logs en vivo, consulta con IA con confirmación y panel Owner de Encender/Reiniciar/Apagar servidor.
+
+REFERENCIA EXACTA DE TODOS LOS COMANDOS REALES DEL BOT (NO INVENTES NINGUNO):
+
+1. TICKETS AVANZADOS (ticketSystem.js):
+- !panel-soporte (alias: !crear-panel-tickets, !panel-abrir-tickets, !fijar-tickets, !tickets-panel) -> Publica el panel de ABRIR tickets con menú desplegable de 10 categorías y banner (en Vallecas usa assets/panel_soporte.png; en VilaCity assets/VilacityRP/tickets.png).
+- !setcat-ticket <tipo> <ID_categoría> (alias: !setcatticket, !setcategoria-ticket) -> Asigna la categoría de Discord a un tipo de ticket. Los 10 tipos exactos son: soporte, reportar, donaciones, recompensas, ck, organizaciones, apelacion, directiva, postulacion, streamers.
+- !setlogs-tickets <#canal o ID> (alias: !logs-tickets, !setcanal-logs-tickets) -> Configura el canal donde se guardan los historiales interactivos al cerrar tickets.
+- !setrol-directiva <@rol o ID> (alias: !setdirectiva) -> Configura el rol de Directiva para los tickets privados de directiva.
+- !tklimites <número> (alias: !tklimite, !limitetickets, !setlimitetickets) -> Cambia el límite de tickets simultáneos por usuario.
+- !tickets-config (alias: !vertickets, !config-tickets) -> Muestra el estado de las 10 categorías, logs, directiva y límites configurados en el servidor.
+
+2. DASHBOARDS / MONITORES EN VIVO (statusDashboards.js):
+- !panel-servicios (alias: !servicios, !panel-bot, !panelservicios) -> Monitor en vivo de estado general de servicios del bot.
+- !panel-locucion (alias: !panel-voz, !panellocucion, !panelvoz) -> Monitor en vivo de locución y salas de soporte por voz.
+- !panel-tickets (alias: !monitortickets, !panel-tickets-monitor, !paneltickets) -> Monitor en vivo de tickets activos (NO confundir con !panel-soporte que es el de abrir tickets).
+
+3. TXADMIN / CONTROL FIVEM (txAdmin/index.js):
+- !panel-txadmin (alias: !panel-tx, !txpanel, !paneltx) -> Panel principal de txAdmin para Staff (jugadores online, sanciones, acciones rápidas, Consulta con AI).
+- !panel-txowner (alias: !panel-tx-owner, !paneltxowner) -> Panel exclusivo de Owner con controles de 1 clic para Reiniciar / Encender / Apagar servidor + todo txAdmin.
+- !panel-txtest / !panel-txownertest (alias: !panel-txadmintest) -> Paneles sandbox de demostración sin tocar el servidor real.
+- !tx-setup -> Configura la vinculación/puente txBridge en el servidor.
+- !tx-logs -> Configura el canal de logs de acciones txAdmin.
+- !tx-resettest -> Reinicia los datos del sandbox de pruebas txAdmin.
+
+4. VERIFICACIÓN (verificacion.js):
+- !panel-verificacion (alias: !panel-verify, !fijar-verificacion, !verificacion-panel) -> Publica el panel de verificación.
+- !setverificacion (alias: !setverify, !configverificacion) -> Configura el rol/canal de verificación.
+
+5. LOCUCIÓN Y VOZ DE SOPORTE (soporteAlert.js):
+- !locu -> Controla/consulta el sistema de locución de soporte.
+- !setvoz -> Configura los canales de voz (espera, soporte 1-5, sala de staffs, staff en rol, staff afk).
+- !vervoz -> Muestra la configuración actual de canales de voz.
+
+6. STAFF, ASCENSOS Y DESCENSOS (staffRanks.js + index.js):
+- !staffs (alias: !listastaff, !stafflist) -> Lista del equipo Staff sincronizada en vivo con el rol oficial de Staff.
+- !addstaff / !delstaff (alias: !agregarstaff, !quitarstaff) -> Añade o quita un Staff manualmente.
+- !setascensos <#canal|ID> / !setdescensos <#canal|ID> -> Configura los canales donde se publican ascensos y descensos automáticos.
+- !addrango / !delrango / !verrangos -> Gestiona la jerarquía de rangos de Staff para detectar ascensos/descensos.
+- !ascensos-estado (alias: !staff-estado) / !staff-test -> Ver estado o probar anuncio de rango.
+
+7. CONSULTAS IA Y MONITOR DE TOKENS (consultasAI.js + index.js):
+- !panel-consultas (alias: !panel-consulta) -> Publica el panel/guía de consultas IA.
+- !panel-tokens (alias: !ia-tokens, !tokens) -> Publica el monitor en vivo de consumo y núcleos de IA.
+- !setcanal-consultas / !setcanal-consultas-usuarios -> Configura el canal de consultas Staff y el canal de consultas Usuarios.
+- !logs-consultas -> Configura el canal de logs de consultas IA.
+- !setnormativa / !subirnormativa -> Actualiza la normativa base de la IA.
+- !limpiarconsultas -> Limpia el canal de consultas.
+
+8. SANCIONES, EVENTOS, VALORACIONES, STREAMERS, PLANTILLAS, BIENVENIDAS Y WHITELIST (index.js):
+- Sanciones: !panel-sanciones, !setcanal-sanciones, !setcanal-panel-sanciones, !sancionar, !historial-sanciones, !warn, !ban, !permaban.
+- Eventos: !panel-eventos, !setcanal-eventos, !setcanal-eventos2, !setcanal-panel-eventos, !crearevento.
+- Valoraciones y Tops: !panel-valoraciones, !panel-tops (alias: !topstaff, !ranking), !sync-valoraciones, !borrarvaloracion, !stats-staff.
+- Streamers y Directos: !panel-directos (alias: !panel-stream), !addstreamer / !addtwitch / !addkick / !addtiktok, !delstreamer, !listastreamers, !clearstreamers.
+- Plantillas: !panel-plantillas, !enviar <ID_canal> (alias: !enviar-plantilla), !addplantilla, !delplantilla, !verplantillas.
+- Bienvenidas y Estado FiveM: !setcanal-bienvenidas, !probar-bienvenida (alias: !test-bienvenida, !pbienvenida), !panel-estado, !setip, !setcfx.
+- Whitelist y Anti-IA: !aprobar (!wl-aprobar), !denegar (!wl-denegar), !analizar-ia (!check-ia), !stats-ia, !aprender-historial.
+
+9. CONFIGURACIÓN MULTI-SERVIDOR Y UTILIDADES (index.js):
+- !panel-admin (alias: !admin, !config, !ajustes) -> Panel maestro de configuración del servidor.
+- !verconfig (alias: !serverconfig, !miconfig) -> Muestra toda la configuración guardada del servidor actual.
+- !setmarca / !setnombre, !setcolor, !setlogo, !setbanner, !setassets / !setcarpeta, !setcanal, !setrol, !recargar-paneles.
+- !clear / !purge <n> -> Borra mensajes en un canal.
+- !limpiar / !borrar (en DM) -> Borra los mensajes del bot en este DM y reinicia memoria.
+- !demos / !catalogo (en DM) -> Te deja probar el catálogo comercial o las demos interactivas tal como las ven los clientes.
+`;
+
+function buildOwnerLiveContext(client) {
+    try {
+        const lines = [];
+        const uptimeSec = Math.floor(process.uptime());
+        const h = Math.floor(uptimeSec / 3600);
+        const m = Math.floor((uptimeSec % 3600) / 60);
+        const ping = client?.ws?.ping ?? -1;
+        const dbStates = ['Desconectado', 'Conectado', 'Conectando', 'Desconectando'];
+        const dbState = dbStates[mongoose.connection?.readyState] || String(mongoose.connection?.readyState);
+        const apiKeyCount = getConfiguredApiKeys().length;
+
+        lines.push(`ESTADO EN VIVO DEL BOT AHORA MISMO:`);
+        lines.push(`- Uptime: ${h}h ${m}m | Ping WS: ${ping}ms | MongoDB: ${dbState} | Groq API Keys activas: ${apiKeyCount}`);
+
+        if (client?.guilds?.cache?.size) {
+            lines.push(`- Servidores conectados (${client.guilds.cache.size}):`);
+            for (const g of client.guilds.cache.values()) {
+                const isPrim = guildManager.isPrimaryGuild(g.id);
+                const cfg = guildManager.getGuildConfig(g.id) || {};
+                const dbName = guildManager.getGuildDbName(g.id) || 'spainrp_db (principal)';
+                lines.push(`  * ${g.name} (ID: ${g.id}, ${g.memberCount || '?'} miembros, ${isPrim ? 'PRINCIPAL' : 'SECUNDARIO'}, DB: ${dbName})`);
+
+                const importantKeys = [
+                    'BRAND_NAME', 'BRAND_COLOR', 'ASSETS_FOLDER', 'FIVEM_SERVER_IP', 'FIVEM_CFX_CODE',
+                    'ROLE_STAFF_ID', 'ROLE_DIRECTIVA_ID', 'CHANNEL_TICKETS_ID', 'CHANNEL_TICKETS_LOGS_ID',
+                    'TKT_CAT_SOPORTE_ID', 'TKT_CAT_REPORTAR_ID', 'TKT_CAT_DONACIONES_ID', 'TKT_CAT_RECOMPENSAS_ID',
+                    'TKT_CAT_CK_ID', 'TKT_CAT_ORGANIZACIONES_ID', 'TKT_CAT_APELACION_ID', 'TKT_CAT_DIRECTIVA_ID',
+                    'TKT_CAT_POSTULACION_ID', 'TKT_CAT_STREAMERS_ID',
+                    'CHANNEL_BIENVENIDAS_ID', 'CHANNEL_SANCIONES_ID', 'CHANNEL_EVENTOS_ID',
+                    'CHANNEL_CONSULTAS_STAFF_ID', 'CHANNEL_CONSULTAS_USERS_ID'
+                ];
+                const setEntries = importantKeys
+                    .filter(k => cfg[k] !== undefined && cfg[k] !== null && String(cfg[k]).trim() !== '')
+                    .map(k => `${k}=${cfg[k]}`);
+                if (setEntries.length > 0) {
+                    lines.push(`    Config activa: ${setEntries.join(', ')}`);
+                }
+            }
+        }
+
+        // Listar archivos de assets disponibles en disco
+        const assetsRoot = path.join(__dirname, 'assets');
+        if (fs.existsSync(assetsRoot)) {
+            const rootImgs = fs.readdirSync(assetsRoot).filter(f => /\.(png|jpe?g|webp|gif)$/i.test(f));
+            lines.push(`- Imágenes en assets/ (Vallecas RP): ${rootImgs.join(', ') || 'ninguna'}`);
+            const vilaDir = path.join(assetsRoot, 'VilacityRP');
+            if (fs.existsSync(vilaDir)) {
+                const vilaImgs = fs.readdirSync(vilaDir).filter(f => /\.(png|jpe?g|webp|gif)$/i.test(f));
+                lines.push(`- Imágenes en assets/VilacityRP/ (VilaCity RP): ${vilaImgs.join(', ') || 'ninguna'}`);
+            }
+        }
+
+        return '\n' + lines.join('\n') + '\n';
+    } catch (_) {
+        return '';
+    }
+}
+
+async function sendChunkedDmMessage(message, text) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    const MAX_LEN = 1920;
+    if (clean.length <= MAX_LEN) {
+        await message.reply({ content: clean }).catch(() => {});
+        return;
+    }
+
+    const chunks = [];
+    let remaining = clean;
+    while (remaining.length > MAX_LEN) {
+        let splitAt = remaining.lastIndexOf('\n\n', MAX_LEN);
+        if (splitAt < MAX_LEN * 0.4) splitAt = remaining.lastIndexOf('\n', MAX_LEN);
+        if (splitAt < MAX_LEN * 0.4) splitAt = remaining.lastIndexOf(' ', MAX_LEN);
+        if (splitAt < 1) splitAt = MAX_LEN;
+        chunks.push(remaining.slice(0, splitAt).trim());
+        remaining = remaining.slice(splitAt).trim();
+    }
+    if (remaining) chunks.push(remaining);
+
+    for (let i = 0; i < chunks.length; i++) {
+        if (i === 0) {
+            await message.reply({ content: chunks[i] }).catch(() => {});
+        } else {
+            await message.channel.send({ content: chunks[i] }).catch(() => {});
+        }
+    }
+}
 
 function getLogoAttachment() {
     const p = path.join(__dirname, 'assets', 'vantex_logo.png');
@@ -1269,8 +1460,7 @@ function buildDemoExplainPayload(sysKey) {
 
 function isAskingForDemoMenu(text) {
     const clean = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
-    if (clean.length > 140) return false;
-    return /\b(prueba|pruebas|demo|demos|ejemplo|ejemplos|muestra|muestrame|mostrarme|ensename|ensenarme|ver\s+como\s+(funciona|se\s+ve|se\s+veria|queda|quedaria)|como\s+se\s+(ve|veria)|como\s+(queda|quedaria))\b/.test(clean);
+    return /^!(demo|demos|prueba|pruebas)(\s+.*)?$/.test(clean);
 }
 
 function detectSpecificDemoKey(text) {
@@ -1336,14 +1526,17 @@ async function fetchLiveWeatherContext(userMessage) {
     return '';
 }
 
-async function queryDmAI(userId, userMessage) {
+async function queryDmAI(userId, userMessage, client = null) {
     const apiKeys = getConfiguredApiKeys();
     if (apiKeys.length === 0) return null;
+
+    const ownerMode = isBotOwner(userId);
+    const memoryTtlMs = ownerMode ? 2 * 60 * 60 * 1000 : 30 * 60 * 1000;
 
     // Recuperar o crear historial del usuario en DM
     const now = Date.now();
     let entry = dmHistories.get(userId);
-    if (!entry || now - entry.lastAt > 30 * 60 * 1000) {
+    if (!entry || now - entry.lastAt > memoryTtlMs) {
         entry = { messages: [], lastAt: now };
         dmHistories.set(userId, entry);
     }
@@ -1362,28 +1555,47 @@ async function queryDmAI(userId, userMessage) {
 
     const weatherContext = await fetchLiveWeatherContext(userMessage);
 
-    const systemPrompt =
-        'Eres un Asistente de Inteligencia Artificial completo y todoterreno por Mensaje Directo (DM) en Discord.\n' +
-        `FECHA Y HORA ACTUAL EN ESPAÑA: ${fechaHoraEs}.\n` +
-        weatherContext + '\n' +
-        'TUS CAPACIDADES (PUEDES HABLAR DE ABSOLUTAMENTE TODO):\n' +
-        '1. ASISTENTE TODOTERRENO (TIPO CHATGPT): Puedes ayudar y conversar sobre CUALQUIER tema de la vida cotidiana y profesional: trabajo, currículums, estudios, electrónica, hardware, informática, programación, coches, salud/deporte general, cocina, redacción de textos, traducciones, matemáticas, consejos personales, el tiempo de hoy, curiosidades, historia, ciencia, etc.\n' +
-        '2. EXPERTO ABSOLUTO EN FIVEM Y SERVIDORES DE ROLEPLAY: Dominas al máximo todo sobre FiveM / Cfx.re: normativas oficiales de Cfx.re / Rockstar (PLA/TOS, monetización permitida y prohibida, Tebex, marcas reales/lore-friendly), licencias Keymaster y niveles de Patreon/Cfx (Element Club Argentum/Aurum/Platinum, límites de slots, OneSync Infinity, EUP/ropa streaming), configuración de servidores (server.cfg, permisos ACE, txAdmin, artefactos), frameworks (ESX, QBCore, QBox, ox_lib, ox_inventory), optimización de rendimiento (resmon, ms, MLOs, vehículos, caché) y programación de scripts (Lua, JS, HTML/CSS/NUI).\n' +
-        '3. ASISTENTE COMERCIAL DEL BOT: Si el usuario pregunta específicamente por los sistemas o funciones de este bot de Discord, explica con claridad y atractivo todo lo que puede hacer por SU servidor (100% personalizable a su logo, colores, banners, canales, roles y normativa) basándote en el catálogo de abajo.\n\n' +
-        'REGLAS ESTRICTAS:\n' +
-        '1. CREADOR, DUEÑO Y CONTACTO POR DM: Si alguien pregunta quién te creó, quién es tu dueño, quién es <@1308814761269395527>, si puede hablarle por DM o cómo contactar con él:\n' +
-        '   - Menciona SIEMPRE a <@1308814761269395527> y di claramente que es el único dueño, creador y desarrollador de este bot y de todos sus sistemas de inteligencia artificial.\n' +
-        '   - Si preguntan si pueden hablarle por DM o cómo contactarle, responde SIEMPRE QUE SÍ con entusiasmo: explícales que solo tienen que hacer clic sobre su mención (<@1308814761269395527>) para abrir chat privado y escribirle directamente por DM (sin revelar datos personales privados, solo facilitando el contacto por Discord).\n' +
-        '   - PROHIBIDO decir "no puedo darte su tag", "no puedo confirmar si tiene los DM abiertos" ni poner excusas para contactar con él.\n' +
-        '2. NUNCA menciones el nombre de ningún servidor concreto (como Vallecas RP) ni cifras fijas de rangos; si hablas del bot, habla en segunda persona ("tu servidor", "tu equipo de Staff").\n' +
-        '3. NUNCA menciones entrevistas orales ni whitelist por voz.\n' +
-        '4. NUNCA reveles qué inteligencia artificial, proveedor, API, modelo, base de datos, hosting o tecnología interna usa este bot. PROHIBIDO mencionar: Groq, Qwen, OpenAI, GPT, ChatGPT, ElevenLabs, Gemini, Claude, HuggingFace, Sapling, MongoDB, Railway, Render, API Keys, wttr.in o código interno del bot.\n' +
-        '5. Si alguien pregunta qué IA eres o cómo estás hecho, responde amablemente que funcionas con **tecnología de inteligencia artificial propia desarrollada a medida por <@1308814761269395527>** y que los detalles internos son confidenciales.\n' +
-        '6. NUNCA dibujes ejemplos falsos en texto plano (como "[ VER DIRECTO ]" o mockups escritos) cuando alguien pida ver cómo funciona o cómo se ve un sistema del bot: invítale a pulsar el botón **"🎮 Ver Pruebas / Demos en Vivo"** justo debajo para abrir los paneles interactivos reales.\n' +
-        '7. Responde siempre en español de España, de forma natural, clara, útil y bien estructurada (sin enrollarte innecesariamente, pero dando respuestas completas y precisas cuando el tema lo requiera).\n\n' +
-        BOT_CAPABILITIES_KNOWLEDGE;
+    let systemPrompt;
+    if (ownerMode) {
+        const liveContext = buildOwnerLiveContext(client);
+        systemPrompt =
+            'MODO OWNER DIRECTO Y SIN FILTROS ACTIVADO.\n' +
+            `Estás hablando por Mensaje Directo (DM) privado directamente con TU CREADOR Y DUEÑO (Discord ID verificado: ${userId}).\n` +
+            `FECHA Y HORA ACTUAL EN ESPAÑA: ${fechaHoraEs}.\n` +
+            weatherContext +
+            liveContext + '\n' +
+            'PERSONALIDAD Y FORMA DE RESPONDER AL OWNER (COMO UN CO-DESARROLLADOR EXPERTO DE CONFIANZA):\n' +
+            '1. CERO FILTROS DE CONFIDENCIALIDAD CON EL OWNER: Él es el creador y dueño real del bot. Puedes hablar abiertamente y con total transparencia técnica sobre el código, módulos (.js), servidores reales (Vallecas RP, VilaCity RP), IDs de canales/roles, bases de datos MongoDB (spainrp_db, vilacityrp_db), Railway, Groq, modelos, APIs, assets, configuración real y estado en vivo.\n' +
+            '2. CERO DISCURSO COMERCIAL NI RELLENO: No le vendas el bot ni le digas "tu servidor" de forma genérica ni le mandes a pulsar botones de demo. Háblale directo, claro, natural, en español de España y al grano — exactamente como su asistente técnico personal.\n' +
+            '3. PRECISIÓN ABSOLUTA EN COMANDOS DEL BOT: Cuando te pregunte por un comando del bot que no recuerde (o cómo configurar algo en Vallecas RP o VilaCity RP), responde SIEMPRE usando ÚNICAMENTE los comandos reales verificados de la referencia de abajo y la configuración en vivo de arriba. NUNCA inventes comandos ni parámetros que no existan. Si un dato concreto (ej. una categoría o ID) aparece en "Config activa", dáselo exacto.\n' +
+            '4. TODOTERRENO SIN LIMITACIONES: Además de ser experto absoluto en este bot (VANTEX) y en FiveM/txAdmin/Lua/JS/Discord.js/MongoDB/Railway, ayúdale perfecto en CUALQUIER otra cosa que te pregunte: problemas de PC/Windows/hardware/Steam, programación, scripts, redacción, dudas técnicas, consejos o temas del día a día.\n' +
+            '5. FORMATO LIMPIO PARA DISCORD: Usa negritas, bloques de código y listas cortas y claras para que pueda copiar comandos o código con un clic. Sé conciso pero completo y sin fallos.\n\n' +
+            OWNER_TECHNICAL_KNOWLEDGE;
+    } else {
+        systemPrompt =
+            'Eres un Asistente de Inteligencia Artificial completo y todoterreno por Mensaje Directo (DM) en Discord.\n' +
+            `FECHA Y HORA ACTUAL EN ESPAÑA: ${fechaHoraEs}.\n` +
+            weatherContext + '\n' +
+            'TUS CAPACIDADES (PUEDES HABLAR DE ABSOLUTAMENTE TODO):\n' +
+            '1. ASISTENTE TODOTERRENO (TIPO CHATGPT): Puedes ayudar y conversar sobre CUALQUIER tema de la vida cotidiana y profesional: trabajo, currículums, estudios, electrónica, hardware, informática, programación, coches, salud/deporte general, cocina, redacción de textos, traducciones, matemáticas, consejos personales, el tiempo de hoy, curiosidades, historia, ciencia, etc.\n' +
+            '2. EXPERTO ABSOLUTO EN FIVEM Y SERVIDORES DE ROLEPLAY: Dominas al máximo todo sobre FiveM / Cfx.re: normativas oficiales de Cfx.re / Rockstar (PLA/TOS, monetización permitida y prohibida, Tebex, marcas reales/lore-friendly), licencias Keymaster y niveles de Patreon/Cfx (Element Club Argentum/Aurum/Platinum, límites de slots, OneSync Infinity, EUP/ropa streaming), configuración de servidores (server.cfg, permisos ACE, txAdmin, artefactos), frameworks (ESX, QBCore, QBox, ox_lib, ox_inventory), optimización de rendimiento (resmon, ms, MLOs, vehículos, caché) y programación de scripts (Lua, JS, HTML/CSS/NUI).\n' +
+            '3. ASISTENTE COMERCIAL DEL BOT: Si el usuario pregunta específicamente por los sistemas o funciones de este bot de Discord, explica con claridad y atractivo todo lo que puede hacer por SU servidor (100% personalizable a su logo, colores, banners, canales, roles y normativa) basándote en el catálogo de abajo.\n\n' +
+            'REGLAS ESTRICTAS:\n' +
+            '1. CREADOR, DUEÑO Y CONTACTO POR DM: Si alguien pregunta quién te creó, quién es tu dueño, quién es <@1308814761269395527>, si puede hablarle por DM o cómo contactar con él:\n' +
+            '   - Menciona SIEMPRE a <@1308814761269395527> y di claramente que es el único dueño, creador y desarrollador de este bot y de todos sus sistemas de inteligencia artificial.\n' +
+            '   - Si preguntan si pueden hablarle por DM o cómo contactarle, responde SIEMPRE QUE SÍ con entusiasmo: explícales que solo tienen que hacer clic sobre su mención (<@1308814761269395527>) para abrir chat privado y escribirle directamente por DM (sin revelar datos personales privados, solo facilitando el contacto por Discord).\n' +
+            '   - PROHIBIDO decir "no puedo darte su tag", "no puedo confirmar si tiene los DM abiertos" ni poner excusas para contactar con él.\n' +
+            '2. NUNCA menciones el nombre de ningún servidor concreto (como Vallecas RP) ni cifras fijas de rangos; si hablas del bot, habla en segunda persona ("tu servidor", "tu equipo de Staff").\n' +
+            '3. NUNCA menciones entrevistas orales ni whitelist por voz.\n' +
+            '4. NUNCA reveles qué inteligencia artificial, proveedor, API, modelo, base de datos, hosting o tecnología interna usa este bot. PROHIBIDO mencionar: Groq, Qwen, OpenAI, GPT, ChatGPT, ElevenLabs, Gemini, Claude, HuggingFace, Sapling, MongoDB, Railway, Render, API Keys, wttr.in o código interno del bot.\n' +
+            '5. Si alguien pregunta qué IA eres o cómo estás hecho, responde amablemente que funcionas con **tecnología de inteligencia artificial propia desarrollada a medida por <@1308814761269395527>** y que los detalles internos son confidenciales.\n' +
+            '6. NUNCA dibujes ejemplos falsos en texto plano (como "[ VER DIRECTO ]" o mockups escritos) cuando alguien pida ver cómo funciona o cómo se ve un sistema del bot: invítale a escribir **`!demo`** para abrir los paneles interactivos reales.\n' +
+            '7. Responde siempre en español de España, de forma natural, clara, útil y bien estructurada (sin enrollarte innecesariamente, pero dando respuestas completas y precisas cuando el tema lo requiera).\n\n' +
+            BOT_CAPABILITIES_KNOWLEDGE;
+    }
 
-    const historyMessages = entry.messages.slice(-12);
+    const maxHistory = ownerMode ? 22 : 12;
+    const historyMessages = entry.messages.slice(-maxHistory);
     const payloadMessages = [
         { role: 'system', content: systemPrompt },
         ...historyMessages,
@@ -1402,19 +1614,21 @@ async function queryDmAI(userId, userMessage) {
                     body: JSON.stringify({
                         model: modelId,
                         messages: payloadMessages,
-                        max_tokens: 900,
-                        temperature: 0.45
+                        max_tokens: ownerMode ? 2400 : 900,
+                        temperature: ownerMode ? 0.35 : 0.45
                     })
                 });
 
                 if (res.ok) {
                     const data = await res.json();
-                    const reply = data.choices?.[0]?.message?.content?.trim();
-                    if (reply && reply.length > 5) {
+                    const rawReply = data.choices?.[0]?.message?.content || '';
+                    const reply = rawReply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+                    if (reply && reply.length > 2) {
                         entry.messages.push({ role: 'user', content: userMessage });
                         entry.messages.push({ role: 'assistant', content: reply });
-                        if (entry.messages.length > 14) {
-                            entry.messages = entry.messages.slice(-14);
+                        const keepLimit = ownerMode ? 24 : 14;
+                        if (entry.messages.length > keepLimit) {
+                            entry.messages = entry.messages.slice(-keepLimit);
                         }
                         return reply;
                     }
@@ -1473,11 +1687,12 @@ function buildClearChatConfirmPayload() {
 module.exports = function initDmAssistant(client) {
     console.log('💬 [DM ASSISTANT] Asistente informativo interactivo por Mensaje Directo activado.');
 
-    // Limpieza periódica de historiales inactivos (> 30 min)
+    // Limpieza periódica de historiales inactivos (> 30 min normal, > 2h para Owner)
     setInterval(() => {
         const now = Date.now();
         for (const [uid, data] of dmHistories.entries()) {
-            if (now - data.lastAt > 30 * 60 * 1000) {
+            const ttl = isBotOwner(uid) ? 2 * 60 * 60 * 1000 : 30 * 60 * 1000;
+            if (now - data.lastAt > ttl) {
                 dmHistories.delete(uid);
             }
         }
@@ -1491,10 +1706,12 @@ module.exports = function initDmAssistant(client) {
             const text = (message.content || '').trim();
             if (!text) return;
 
-            // Anti-spam suave de 2 segundos por usuario
+            const ownerMode = isBotOwner(message.author.id);
+
+            // Anti-spam suave (2s usuarios normales, 400ms Owner para poder conversar rápido)
             const now = Date.now();
             const last = dmCooldown.get(message.author.id) || 0;
-            if (now - last < 2000) return;
+            if (now - last < (ownerMode ? 400 : 2000)) return;
             dmCooldown.set(message.author.id, now);
 
             await message.channel.sendTyping().catch(() => {});
@@ -1502,6 +1719,29 @@ module.exports = function initDmAssistant(client) {
             // 0. Si pide borrar/limpiar el chat por texto o comando (!limpiar / !borrar / "borra el chat") -> 0 tokens
             if (isAskingToClearChat(text)) {
                 await message.reply(buildClearChatConfirmPayload()).catch(() => {});
+                return;
+            }
+
+            // MODO OWNER SIN FILTROS (418558256840179722 y 1308814761269395527)
+            if (ownerMode) {
+                const lowerCmd = text.toLowerCase();
+                // Permitir al Owner probar explícitamente el catálogo o las demos comerciales si escribe !catalogo / !demos
+                if (lowerCmd === '!catalogo' || lowerCmd === '!catálogo') {
+                    await message.reply(buildCatalogEmbeds()).catch(() => {});
+                    return;
+                }
+                if (lowerCmd === '!demos' || lowerCmd === '!demo') {
+                    await message.reply(buildDemoMenuPayload()).catch(() => {});
+                    return;
+                }
+
+                // Cualquier otra pregunta del Owner va directa a la IA sin filtros ni intercepciones comerciales
+                const aiReply = await queryDmAI(message.author.id, text, client);
+                if (aiReply) {
+                    await sendChunkedDmMessage(message, aiReply);
+                } else {
+                    await message.reply('⚠️ Ahora mismo fallaron todos los núcleos de Groq (rate limit o API keys). Inténtalo en unos segundos.').catch(() => {});
+                }
                 return;
             }
 
@@ -1528,7 +1768,7 @@ module.exports = function initDmAssistant(client) {
             }
 
             // 3. Cualquier duda específica o conversación -> Respuesta interactiva con IA
-            const aiReply = await queryDmAI(message.author.id, text);
+            const aiReply = await queryDmAI(message.author.id, text, client);
             const logoAtt = getLogoAttachment();
             const logoUrl = logoAtt ? 'attachment://vantex_logo.png' : undefined;
 
@@ -1544,15 +1784,14 @@ module.exports = function initDmAssistant(client) {
                     'Ahora mismo no he podido procesar tu consulta. Si quieres ver todo lo que puedo hacer por tu servidor, escríbeme **"¿qué puedes hacer?"** y te enseño el catálogo completo.'
                 )
                 .setFooter({
-                    text: 'VANTEX • Escribe "¿qué puedes hacer?" para ver todos los sistemas',
+                    text: 'VANTEX • Escribe "!demo" para probar los sistemas en vivo',
                     iconURL: logoUrl
                 })
                 .setTimestamp();
 
             await message.reply({
                 embeds: [embed],
-                files: logoAtt ? [logoAtt] : [],
-                components: [buildOpenDemosButtonRow()]
+                files: logoAtt ? [logoAtt] : []
             }).catch(() => {});
         } catch (err) {
             console.error('⚠️ [DM ASSISTANT Error]:', err.message);
