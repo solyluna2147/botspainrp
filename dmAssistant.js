@@ -122,7 +122,7 @@ REFERENCIA EXACTA DE TODOS LOS COMANDOS REALES DEL BOT (NO INVENTES NINGUNO):
 - Streamers y Directos: !panel-directos (alias: !panel-stream), !addstreamer / !addtwitch / !addkick / !addtiktok, !delstreamer, !listastreamers, !clearstreamers.
 - Plantillas: !panel-plantillas, !enviar <ID_canal> (alias: !enviar-plantilla), !addplantilla, !delplantilla, !verplantillas.
 - Bienvenidas y Estado FiveM: !setcanal-bienvenidas, !probar-bienvenida (alias: !test-bienvenida, !pbienvenida), !panel-estado, !setip, !setcfx.
-- Whitelist y Anti-IA: !aprobar (!wl-aprobar), !denegar (!wl-denegar), !analizar-ia (!check-ia), !stats-ia, !aprender-historial.
+- Whitelist, Formularios y Anti-IA (whitelistSystem.js + index.js): !panel-wl (alias: !panel-whitelist, !fijar-wl, !crear-panel-wl — panel con formulario de 5 preguntas solo para rol SIN WL), !setwl-canal <#canal|ID>, !setwl-roles <@SinWL|ID> <@WL|ID>, !wl-config (alias: !verwl, !wl-estado), !aprobar (!wl-aprobar), !denegar (!wl-denegar), !analizar-ia (!check-ia), !stats-ia, !aprender-historial.
 
 9. CONFIGURACIÓN MULTI-SERVIDOR Y UTILIDADES (index.js):
 - !panel-admin (alias: !admin, !config, !ajustes) -> Panel maestro de configuración del servidor.

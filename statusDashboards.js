@@ -26,6 +26,7 @@ const botSettingSchema = new mongoose.Schema({
 const BotSetting = mongoose.models.BotSetting || mongoose.model('BotSetting', botSettingSchema);
 const guildManager = require('./guildManager');
 const ticketSystem = require('./ticketSystem');
+const whitelistSystem = require('./whitelistSystem');
 
 const ROLE_STAFF_ID = '1538191116610838691';
 
@@ -410,6 +411,8 @@ async function buildTicketsEmbed(guild, { includeChannel = null, excludeChannelI
 
     const gId = guild?.id;
     const isPrimary = !gId || guildManager.isPrimaryGuild(gId);
+    const advCats = guild ? ticketSystem.getGuildTicketCategories(guild) : {};
+    const hasAdvTicketSystem = !isPrimary || Object.values(advCats).some(Boolean);
 
     try {
         if (mongoose.models.TicketConfig) {
@@ -426,6 +429,10 @@ async function buildTicketsEmbed(guild, { includeChannel = null, excludeChannelI
             if (mongoose.models.TicketKnowledge) {
                 knowledgeCount = await mongoose.models.TicketKnowledge.countDocuments({});
             }
+            if (hasAdvTicketSystem && mongoose.connection.readyState === 1) {
+                const PrimaryLogModel = mongoose.models.AdvTicketLog || mongoose.model('AdvTicketLog', ticketSystem.ticketLogSchema);
+                closedLogsCount = await PrimaryLogModel.countDocuments({}).catch(() => 0);
+            }
         } else if (mongoose.connection.readyState === 1) {
             const GuildSessionModel = guildManager.getGuildModel(gId, 'TicketSession', new mongoose.Schema({ status: String }, { strict: false }));
             const GuildKnowledgeModel = guildManager.getGuildModel(gId, 'TicketKnowledge', new mongoose.Schema({ response: String }, { strict: false }));
@@ -438,6 +445,13 @@ async function buildTicketsEmbed(guild, { includeChannel = null, excludeChannelI
             ]);
         }
     } catch (e) { }
+
+    // Estadísticas en vivo del sistema de Whitelist (conectado a whitelistSystem.js)
+    const wlStats = gId
+        ? await whitelistSystem.getWhitelistStats(gId).catch(() => ({ pending: 0, approved: 0, denied: 0, total: 0 }))
+        : { pending: 0, approved: 0, denied: 0, total: 0 };
+    const wlSettings = gId ? whitelistSystem.getGuildWlSettings(gId) : {};
+    const showWhitelistBlock = isPrimary || wlStats.total > 0 || !!wlSettings.panelMessageId;
 
     // Construir mapa exacto de canales de texto abiertos ahora mismo (excluyendo tickets en cierre y canal recién borrado,
     // e incluyendo al instante un canal recién creado aunque la caché aún esté sincronizando)
@@ -467,7 +481,9 @@ async function buildTicketsEmbed(guild, { includeChannel = null, excludeChannelI
     let totalOpen = 0;
     let breakdownLines = '';
 
-    if (isPrimary) {
+    // En Vallecas RP mantiene sus 4 categorías actuales hasta que se configuren las nuevas categorías (!setcat-ticket);
+    // en cuanto se configuren y se pulse "Actualizar ahora" (o cambie un ticket), pasa automáticamente al formato completo tipo VilaCity.
+    if (!hasAdvTicketSystem) {
         const cats = getGuildTicketCats(gId);
         const cSoporte = countInCategory(cats.soporte);
         const cApelacion = countInCategory(cats.apelacion);
@@ -480,7 +496,6 @@ async function buildTicketsEmbed(guild, { includeChannel = null, excludeChannelI
             `> 🎬 **Creadores de Contenido:** \`${cStreamer}\` abierto(s)\n` +
             `> 💎 **Donaciones:** \`${cDonaciones}\` abierto(s)`;
     } else {
-        const advCats = ticketSystem.getGuildTicketCategories(guild);
         const lines = [];
         for (const t of ticketSystem.TICKET_TYPES) {
             const count = countInCategory(advCats[t.key]);
@@ -490,9 +505,14 @@ async function buildTicketsEmbed(guild, { includeChannel = null, excludeChannelI
         breakdownLines = lines.join('\n');
     }
 
+    // Añadir la categoría de Whitelist justo debajo de las demás categorías de tickets
+    if (showWhitelistBlock) {
+        breakdownLines += `\n> 📋 **Whitelist (WL):** \`${wlStats.pending}\` abierta(s)`;
+    }
+
     const { v: vTk, logoUrl: tkLogoUrl, files: tkFiles } = resolveDashboardLogo(null, gId, guild);
 
-    const historyLines = isPrimary
+    const historyLines = !hasAdvTicketSystem
         ? (
             `> 📨 **Resúmenes preparados al Staff:** \`${totalSummarized}\`\n` +
             `> ✅ **Resueltos por el Asistente:** \`${totalSolved}\`\n` +
@@ -505,6 +525,17 @@ async function buildTicketsEmbed(guild, { includeChannel = null, excludeChannelI
             `> 🧠 **Base de conocimiento:** \`${knowledgeCount}\` entradas`
         );
 
+    const wlCounterSection = showWhitelistBlock
+        ? (
+            `\n\n────────────────────────────\n\n` +
+            `📋 **CONTADOR DE WHITELIST (EN VIVO):**\n` +
+            `> ⏳ **WL abiertas (pendientes):** \`${wlStats.pending}\`\n` +
+            `> 📨 **WL enviadas totales:** \`${wlStats.total}\`\n` +
+            `> ✅ **WL Aprobadas:** \`${wlStats.approved}\`\n` +
+            `> ❌ **WL Denegadas:** \`${wlStats.denied}\``
+        )
+        : '';
+
     const embed = new EmbedBuilder()
         .setColor(vTk.color)
         .setAuthor({
@@ -515,9 +546,10 @@ async function buildTicketsEmbed(guild, { includeChannel = null, excludeChannelI
         .setTitle('🎫 ASISTENTE VIRTUAL Y COLA DE TICKETS')
         .setDescription(
             `🤖 **Asistente de Tickets:** ${asistenteOn ? '🟢 `ACTIVADO`' : '🔴 `PAUSADO`'}\n\n` +
-            `📂 **Tickets abiertos ahora mismo:** \`${totalOpen}\` en total\n\n` +
+            `📂 **Tickets abiertos ahora mismo:** \`${totalOpen}\` en total` +
+            (showWhitelistBlock ? ` • 📋 **WL abiertas:** \`${wlStats.pending}\`` : '') + `\n\n` +
             `📋 **DESGLOSE POR CATEGORÍA (EN VIVO):**\n` +
-            `${breakdownLines}\n\n` +
+            `${breakdownLines}${wlCounterSection}\n\n` +
             `────────────────────────────\n\n` +
             `📈 **HISTÓRICO DEL ASISTENTE Y TICKETS:**\n` +
             `${historyLines}`

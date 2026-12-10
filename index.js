@@ -11685,6 +11685,84 @@ async function startBot() {
         console.error('⚠️ [DASHBOARDS ERROR]:', dashErr.message);
     }
 
+    // Sistema independiente de Formularios y Revisión de Whitelist (!panel-wl, !setwl-canal, !setwl-roles, !wl-config)
+    try {
+        const { initWhitelistSystem } = require('./whitelistSystem');
+        initWhitelistSystem(client, {
+            sendApprovedNotification,
+            sendDeniedNotification,
+            runAntiIaAudit: async ({ channel, reviewMessageId, applicantMention, textToAudit, guild }) => {
+                try {
+                    const v = guildManager.resolveGuildVisuals(guild?.id);
+                    const serverName = v.name || 'VALLECAS RP';
+                    const logoPath = getLogoPath();
+                    const files = [];
+                    let iconURL = guild?.iconURL?.({ size: 256 }) || client.user.displayAvatarURL();
+                    if (guildManager.isPrimaryGuild(guild?.id) && fs.existsSync(logoPath)) {
+                        files.push(new AttachmentBuilder(logoPath, { name: 'logo.png' }));
+                        iconURL = 'attachment://logo.png';
+                    }
+
+                    const loadingEmbed = new EmbedBuilder()
+                        .setColor(0x3498DB)
+                        .setAuthor({ name: `AUDITORÍA DE WHITELIST • ${serverName}`, iconURL })
+                        .setDescription(
+                            `👤 **Solicitante:** ${applicantMention}\n` +
+                            `⚙️ **Estado:** \`🔄 Analizando respuestas y narrativa con IA...\`\n` +
+                            `⏳ *Consultando modelos de lenguaje y comprobando normativas...*`
+                        );
+
+                    const sentAuditMsg = await channel.send({ embeds: [loadingEmbed], files }).catch(() => null);
+                    const analysis = await analyzeTextForAI(textToAudit);
+                    const bar = buildProgressBar(analysis.aiScore, 10);
+
+                    let embedColor = 0x2ECC71;
+                    if (analysis.aiScore >= 75) embedColor = 0xE74C3C;
+                    else if (analysis.aiScore >= 40) embedColor = 0xF1C40F;
+
+                    let descText = `👤 **Solicitante:** ${applicantMention}\n` +
+                        `📊 **Probabilidad IA:** ${analysis.statusEmoji} \`${analysis.aiScore}%\` \`[${bar}]\`\n` +
+                        `🧠 **Motor Local:** 🤖 \`${analysis.localAiScore}% IA\` • 👤 \`${analysis.localHumanScore}% Humano\`\n` +
+                        `📄 **Diagnóstico:** ${analysis.statusLabel}`;
+
+                    if (analysis.detectedPatterns && analysis.detectedPatterns.length > 0) {
+                        descText += `\n🔍 **Patrones:** \`${analysis.detectedPatterns.join(' • ')}\``;
+                    }
+                    if (analysis.quality && analysis.quality.qualityNotes && analysis.quality.qualityNotes.length > 0) {
+                        descText += `\n📝 **Revisión Narrativa:** ⚠️ \`${analysis.quality.qualityNotes.join(' • ')}\``;
+                    }
+
+                    const finalAuditEmbed = new EmbedBuilder()
+                        .setColor(embedColor)
+                        .setAuthor({ name: `AUDITORÍA DE WHITELIST • ${serverName}`, iconURL })
+                        .setDescription(descText);
+
+                    if (sentAuditMsg) {
+                        await sentAuditMsg.edit({ embeds: [finalAuditEmbed] }).catch(() => {});
+                    }
+
+                    if (reviewMessageId && sentAuditMsg) {
+                        const auditInfo = {
+                            text: textToAudit,
+                            aiScore: analysis.aiScore,
+                            auditMessageId: sentAuditMsg.id,
+                            channelId: channel.id,
+                            timestamp: Date.now()
+                        };
+                        pendingAuditsMap.set(applicantMention, auditInfo);
+                        pendingAuditsMap.set(reviewMessageId, auditInfo);
+                    }
+                    return sentAuditMsg ? sentAuditMsg.id : null;
+                } catch (auditErr) {
+                    console.error('⚠️ [WHITELIST SYS ANTI-IA ERROR]:', auditErr.message);
+                    return null;
+                }
+            }
+        });
+    } catch (wlSysErr) {
+        console.error('⚠️ [WHITELIST SYS ERROR]:', wlSysErr.message);
+    }
+
     // Sistema independiente de Asistente Informativo Interactivo por DM
     try {
         const initDmAssistant = require('./dmAssistant');

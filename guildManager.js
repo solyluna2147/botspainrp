@@ -231,6 +231,7 @@ const BANNER_TYPES = {
     consultas:             { key: 'BANNER_CONSULTAS_URL',          files: ['banner_consultas.png', 'consultas.png', 'panel_consultas.png', 'consulta.png'] },
     txadmin:               { key: 'BANNER_TXADMIN_URL',            files: ['panel_txadmin.png', 'panel_txadmin.jpg', 'txadmin.png', 'txadmin.jpg', 'banner_txadmin.png'] },
     verificacion:          { key: 'BANNER_VERIFICACION_URL',       files: ['verificacion.png', 'banner_verificacion.png', 'panel_verificacion.png', 'verify.png'] },
+    whitelist:             { key: 'BANNER_WHITELIST_URL',          files: ['panel_wl.png', 'panel_whitelist.png', 'whitelist.png', 'banner_wl.png', 'banner_whitelist.png'] },
     tickets:               { key: 'BANNER_TICKETS_URL',            files: ['panel_soporte.png', 'tickets.png', 'ticket.png', 'panel_tickets.png', 'banner_tickets.png', 'soporte.png'] },
     ticket_soporte:        { key: 'BANNER_TKT_SOPORTE_URL',        files: ['ticket_soporte_y_dudas.png', 'ticket_soporte.png', 'soporte.png', 'soporte_dudas.png', 'tickets_soporte.png', 'tickets.png', 'panel_soporte.png'] },
     ticket_reportar:       { key: 'BANNER_TKT_REPORTAR_URL',       files: ['ticket_reportes.png', 'ticket_reportar.png', 'ticket_reporte.png', 'reportar.png', 'reporte.png', 'reportar_jugador.png', 'tickets.png', 'panel_soporte.png'] },
