@@ -420,17 +420,6 @@ function buildReviewEmbed(guild, app) {
             inline: false
         });
 
-        if (isApproved && (settings.roleWlId || settings.roleSinWlId)) {
-            const roleLines = [];
-            if (settings.roleWlId) roleLines.push(`> ➕ **Concedido:** <@&${settings.roleWlId}>`);
-            if (settings.roleSinWlId) roleLines.push(`> ➖ **Eliminado:** <@&${settings.roleSinWlId}>`);
-            embed.addFields({
-                name: '🎭 | Cambio de Roles',
-                value: roleLines.join('\n'),
-                inline: false
-            });
-        }
-
         if (app.reason && app.reason.trim()) {
             embed.addFields({
                 name: isApproved ? '💬 | Razón (enviada al usuario)' : '📋 | Motivo de la Denegación (enviado al usuario)',
