@@ -352,14 +352,21 @@ function buildReviewEmbed(guild, app) {
 
     const color = isPending ? 0xF1C40F : (isApproved ? 0x2ECC71 : 0xE74C3C);
     const title = isPending
-        ? '📋 Nueva Solicitud de Whitelist'
-        : (isApproved ? '📋 Whitelist • Solicitud Aprobada' : '📋 Whitelist • Solicitud Denegada');
+        ? '📋 EXPEDIENTE OFICIAL DE WHITELIST'
+        : (isApproved ? '✅ EXPEDIENTE DE WHITELIST • APROBADO' : '❌ EXPEDIENTE DE WHITELIST • DENEGADO');
 
     const submittedTs = Math.floor(new Date(app.submittedAt || Date.now()).getTime() / 1000);
     const decidedTs = app.decidedAt ? Math.floor(new Date(app.decidedAt).getTime() / 1000) : null;
 
+    const introText = isPending
+        ? `📩 Nueva postulación recibida de <@${app.applicantId}> para acceder a **${serverName}** 🇪🇸.\n*Revisa el formulario a continuación y usa los botones inferiores para resolverla.*`
+        : (isApproved
+            ? `🎉 La postulación de <@${app.applicantId}> para acceder a **${serverName}** 🇪🇸 ha sido **aprobada** por el equipo de Staff.`
+            : `⚠️ La postulación de <@${app.applicantId}> para acceder a **${serverName}** 🇪🇸 ha sido **denegada** por el equipo de Staff.`);
+
     let qaDesc =
-        `<@${app.applicantId}> ha enviado una solicitud para **📋 Whitelist**.\n\n` +
+        `\u200B\n` +
+        `${introText}\n\n` +
         `🎭 **| ¿Qué es el Rol?**\n` +
         `${formatQuoteAnswer(app.answers?.q1, 500)}\n\n` +
         `❤️ **| Valoración de Vida**\n` +
@@ -397,7 +404,8 @@ function buildReviewEmbed(guild, app) {
                 `> 📅 **Enviada:** <t:${submittedTs}:f>`,
             inline: false
         });
-        embed.setFooter({ text: `${serverName} • Revisión Oficial de Whitelist` });
+        const footerIcon = guildIcon && !guildIcon.startsWith('attachment://') ? guildIcon : undefined;
+        embed.setFooter({ text: `${serverName} • Revisión Oficial de Whitelist`, iconURL: footerIcon });
         embed.setTimestamp(new Date(app.submittedAt || Date.now()));
     } else {
         const resTs = decidedTs || Math.floor(Date.now() / 1000);
@@ -439,7 +447,8 @@ function buildReviewEmbed(guild, app) {
             });
         }
 
-        embed.setFooter({ text: `${serverName} • Solicitud ${isApproved ? 'Aprobada' : 'Denegada'}` });
+        const footerIcon = guildIcon && !guildIcon.startsWith('attachment://') ? guildIcon : undefined;
+        embed.setFooter({ text: `${serverName} • Solicitud ${isApproved ? 'Aprobada' : 'Denegada'}`, iconURL: footerIcon });
         embed.setTimestamp(new Date(app.decidedAt || Date.now()));
     }
 
@@ -491,10 +500,10 @@ function buildDecisionDmPayload(guild, app, isApproved) {
             `> 📅 **Enviada:** <t:${submittedTs}:f>\n` +
             `> ✅ **Aprobada:** <t:${decidedTs}:f>\n` +
             `> 🛡️ **Aprobado por:** ${staffDisplay}\n\n` +
-            `🚀 **| Primeros pasos en la ciudad:**\n` +
-            `> 🎭 Ya tienes asignado tu rol oficial de **Whitelist**.\n` +
-            `> 📝 **Normativas:** ${canalNormativas} ❗\n` +
-            `> 📁 **¿Dudas o soporte?:** ${canalTickets} ❗\n` +
+            `🚀 **| Primeros pasos en la ciudad:**\n\n` +
+            `> 🎭 Ya tienes asignado tu rol oficial de **Whitelist**.\n\n` +
+            `> 📝 **Normativas:** ${canalNormativas} ❗\n\n` +
+            `> 📁 **¿Dudas o soporte?:** ${canalTickets} ❗\n\n` +
             `> 🌍 **Comunidad:** ${canalGeneral} ❗\n\n` +
             `🇪🇸 **| ¡Bienvenido a ${serverName}! |** 🇪🇸`;
     } else {
@@ -512,11 +521,11 @@ function buildDecisionDmPayload(guild, app, isApproved) {
             `> 📅 **Enviada:** <t:${submittedTs}:f>\n` +
             `> ❌ **Revisada:** <t:${decidedTs}:f>\n` +
             `> 🛡️ **Revisado por:** ${staffDisplay}\n\n` +
-            `💡 **| Consejos para mejorar tu próxima postulación:**\n` +
-            `> • Corrige y trabaja a fondo el **motivo indicado arriba** antes de volver a enviar tu formulario.\n` +
-            `> • Desarrolla bien cada respuesta con tus propias palabras (evita respuestas cortas o generadas con **IA**).\n` +
-            `> • Repasa la normativa oficial en ${canalNormativas} ❗ para afianzar los conceptos de rol.\n` +
-            `> • Conservas tu acceso para **volver a postularte** en cuanto estés listo.\n\n` +
+            `💡 **| Consejos para mejorar tu próxima postulación:**\n\n` +
+            `> 🛠️ Corrige y trabaja a fondo el **motivo indicado arriba** antes de volver a enviar tu formulario.\n\n` +
+            `> ✍️ Desarrolla bien cada respuesta con tus propias palabras (evita respuestas cortas o generadas con **IA**).\n\n` +
+            `> 📖 Repasa la normativa oficial en ${canalNormativas} ❗ para afianzar los conceptos de rol.\n\n` +
+            `> 🔄 Conservas tu acceso para **volver a postularte** en cuanto estés listo.\n\n` +
             `🇪🇸 **| ¡Te esperamos pronto en ${serverName}! |** 🇪🇸`;
     }
 
