@@ -217,10 +217,10 @@ function buildWlPanelPayload(guild) {
             `\u200B\n` +
             `👋 ¡Bienvenido al acceso oficial de **${serverName}** 🇪🇸!\n\n` +
             `Pulsa el botón verde de abajo para abrir y rellenar tu **formulario oficial de Whitelist**.\n\n` +
-            `📌 **| Información importante:**\n` +
-            `> 🔞 **Edad mínima obligatoria:** **+18**.\n` +
-            `> ⏱️ La revisión suele hacerse **en el mismo día**, aunque puede tardar un poco más según el volumen.\n` +
-            `> ⚠️ Si la Whitelist está **incompleta**, poco elaborada o generada con **IA**, será **denegada automáticamente**.\n` +
+            `📌 **| Información importante:**\n\n` +
+            `> 🔞 **Edad mínima obligatoria:** **+18**.\n\n` +
+            `> ⏱️ La revisión suele hacerse **en el mismo día**, aunque puede tardar un poco más según el volumen.\n\n` +
+            `> ⚠️ Si la Whitelist está **incompleta**, poco elaborada o generada con **IA**, será **denegada automáticamente**.\n\n` +
             `> 📩 Recibirás el resultado automáticamente por **Mensaje Privado (DM)** y en el canal oficial.\n\n` +
             `✨ *Gracias por tu paciencia. ¡Que empiece tu historia en **${serverName}**!* ✨`
         )
@@ -360,7 +360,6 @@ function buildReviewEmbed(guild, app) {
 
     let qaDesc =
         `<@${app.applicantId}> ha enviado una solicitud para **📋 Whitelist**.\n\n` +
-        `────────────────────────────\n\n` +
         `🎭 **| ¿Qué es el Rol?**\n` +
         `${formatQuoteAnswer(app.answers?.q1, 500)}\n\n` +
         `❤️ **| Valoración de Vida**\n` +
@@ -370,11 +369,10 @@ function buildReviewEmbed(guild, app) {
         `📖 **| Historia del Personaje**\n` +
         `${formatQuoteAnswer(app.answers?.q4, 1800)}\n\n` +
         `🪪 **| Datos OOC del Jugador**\n` +
-        `${formatQuoteAnswer(app.answers?.q5, 350)}\n\n` +
-        `────────────────────────────`;
+        `${formatQuoteAnswer(app.answers?.q5, 350)}\n\u200B`;
 
     if (qaDesc.length > 4050) {
-        qaDesc = `${qaDesc.slice(0, 4020)}...\n\n────────────────────────────`;
+        qaDesc = `${qaDesc.slice(0, 4040)}...\n\u200B`;
     }
 
     const embed = new EmbedBuilder()
@@ -391,36 +389,54 @@ function buildReviewEmbed(guild, app) {
     }
 
     if (isPending) {
-        embed.addFields(
-            { name: 'Solicitante', value: `<@${app.applicantId}>`, inline: true },
-            { name: 'Estado', value: '⏳ Pendiente de revisión', inline: true },
-            { name: 'Enviada El', value: `<t:${submittedTs}:f>`, inline: true }
-        );
+        embed.addFields({
+            name: '📌 | Información de la Solicitud',
+            value:
+                `> 👤 **Solicitante:** <@${app.applicantId}>\n` +
+                `> ⏳ **Estado:** \`Pendiente de revisión\`\n` +
+                `> 📅 **Enviada:** <t:${submittedTs}:f>`,
+            inline: false
+        });
         embed.setFooter({ text: `${serverName} • Revisión Oficial de Whitelist` });
         embed.setTimestamp(new Date(app.submittedAt || Date.now()));
     } else {
-        embed.addFields(
-            { name: 'Solicitante', value: `<@${app.applicantId}>`, inline: true },
-            { name: 'Decidido Por', value: app.decidedBy ? `<@${app.decidedBy}>` : 'Equipo de Staff', inline: true },
-            { name: 'Decisión', value: isApproved ? '✅ Aprobada' : '❌ Denegada', inline: true },
-            { name: 'Enviada El', value: `<t:${submittedTs}:f>`, inline: true },
-            { name: 'Decidida El', value: decidedTs ? `<t:${decidedTs}:f>` : `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: true }
-        );
+        const resTs = decidedTs || Math.floor(Date.now() / 1000);
+        embed.addFields({
+            name: '📌 | Resolución de la Solicitud',
+            value:
+                `> 👤 **Solicitante:** <@${app.applicantId}>\n` +
+                `> 🛡️ **Decidido por:** ${app.decidedBy ? `<@${app.decidedBy}>` : 'Equipo de Staff'}\n` +
+                `> ⚖️ **Decisión:** ${isApproved ? '✅ `Aprobada`' : '❌ `Denegada`'}\n` +
+                `> 📅 **Enviada:** <t:${submittedTs}:f>\n` +
+                `> 🕒 **Decidida:** <t:${resTs}:f>`,
+            inline: false
+        });
 
-        if (isApproved) {
-            if (settings.roleWlId) {
-                embed.addFields({ name: 'Roles Concedidos', value: `<@&${settings.roleWlId}>`, inline: false });
-            }
-            if (settings.roleSinWlId) {
-                embed.addFields({ name: 'Roles Eliminados', value: `<@&${settings.roleSinWlId}>`, inline: false });
-            }
+        if (isApproved && (settings.roleWlId || settings.roleSinWlId)) {
+            const roleLines = [];
+            if (settings.roleWlId) roleLines.push(`> ➕ **Concedido:** <@&${settings.roleWlId}>`);
+            if (settings.roleSinWlId) roleLines.push(`> ➖ **Eliminado:** <@&${settings.roleSinWlId}>`);
+            embed.addFields({
+                name: '🎭 | Cambio de Roles',
+                value: roleLines.join('\n'),
+                inline: false
+            });
         }
 
         if (app.reason && app.reason.trim()) {
-            embed.addFields({ name: 'Razón', value: trimField(app.reason, 900), inline: false });
+            embed.addFields({
+                name: isApproved ? '💬 | Razón (enviada al usuario)' : '📋 | Motivo de la Denegación (enviado al usuario)',
+                value: formatQuoteAnswer(app.reason, 900),
+                inline: false
+            });
         }
+
         if (app.privateNote && app.privateNote.trim()) {
-            embed.addFields({ name: 'Nota Privada del Equipo', value: trimField(app.privateNote, 900), inline: false });
+            embed.addFields({
+                name: '🔒 | Nota Privada del Equipo',
+                value: formatQuoteAnswer(app.privateNote, 900),
+                inline: false
+            });
         }
 
         embed.setFooter({ text: `${serverName} • Solicitud ${isApproved ? 'Aprobada' : 'Denegada'}` });
@@ -455,7 +471,7 @@ function buildDecisionDmPayload(guild, app, isApproved) {
     const decidedTs = Math.floor(new Date(app.decidedAt || Date.now()).getTime() / 1000);
 
     const canalNormativas = cfg.CHANNEL_NORMATIVAS_ID ? `<#${cfg.CHANNEL_NORMATIVAS_ID}>` : (v.isPrimary ? '<#1517530848658849996>' : '`#normativas`');
-    const canalTickets = cfg.CHANNEL_TICKETS_ID ? `<#${cfg.CHANNEL_TICKETS_ID}>` : (v.isPrimary ? '<#1517530849334136844>' : '`#tickets`');
+    const canalTickets = cfg.CHANNEL_TICKETS_ID ? `<#${cfg.CHANNEL_TICKETS_ID}>` : (v.isPrimary ? '<#1518087100275097671>' : '`#tickets`');
     const canalGeneral = cfg.CHANNEL_GENERAL_ID ? `<#${cfg.CHANNEL_GENERAL_ID}>` : (v.isPrimary ? '<#1517530849032016002>' : '`#general`');
     const cleanReason = (app.reason || '').trim();
     const staffDisplay = app.decidedBy ? `<@${app.decidedBy}>` : 'Equipo de Staff';
@@ -469,7 +485,6 @@ function buildDecisionDmPayload(guild, app, isApproved) {
         description =
             `\u200B\n` +
             `✨ ¡Enhorabuena **<@${app.applicantId}>**! Tu solicitud de Whitelist en **${serverName}** 🇪🇸 ha sido **aprobada con éxito** por el equipo de Staff.\n\n` +
-            `────────────────────────────\n\n` +
             reasonBlock +
             `📌 **| Detalles de tu Solicitud:**\n` +
             `> 🏙️ **Servidor:** **${serverName}**\n` +
@@ -490,7 +505,6 @@ function buildDecisionDmPayload(guild, app, isApproved) {
         description =
             `\u200B\n` +
             `⚠️ Hola **<@${app.applicantId}>**, lamentamos informarte de que en esta ocasión tu solicitud de Whitelist en **${serverName}** 🇪🇸 **ha sido denegada**.\n\n` +
-            `────────────────────────────\n\n` +
             `📋 **| Motivo de la Denegación:**\n` +
             `${reasonText}\n\n` +
             `📌 **| Detalles de tu Solicitud:**\n` +
@@ -498,11 +512,11 @@ function buildDecisionDmPayload(guild, app, isApproved) {
             `> 📅 **Enviada:** <t:${submittedTs}:f>\n` +
             `> ❌ **Revisada:** <t:${decidedTs}:f>\n` +
             `> 🛡️ **Revisado por:** ${staffDisplay}\n\n` +
-            `💡 **| ¿Cómo mejorar para tu próxima postulación?**\n` +
-            `> • Corrige el **motivo indicado arriba** antes de enviar tu nuevo formulario.\n` +
-            `> • Repasa la normativa oficial en ${canalNormativas} ❗\n` +
-            `> • Si tienes alguna duda, abre ticket en ${canalTickets} ❗\n` +
-            `> • Conservas tu acceso para **volver a postularte** cuando estés listo.\n\n` +
+            `💡 **| Consejos para mejorar tu próxima postulación:**\n` +
+            `> • Corrige y trabaja a fondo el **motivo indicado arriba** antes de volver a enviar tu formulario.\n` +
+            `> • Desarrolla bien cada respuesta con tus propias palabras (evita respuestas cortas o generadas con **IA**).\n` +
+            `> • Repasa la normativa oficial en ${canalNormativas} ❗ para afianzar los conceptos de rol.\n` +
+            `> • Conservas tu acceso para **volver a postularte** en cuanto estés listo.\n\n` +
             `🇪🇸 **| ¡Te esperamos pronto en ${serverName}! |** 🇪🇸`;
     }
 
@@ -554,6 +568,20 @@ function buildEphemeralNotice(guild, { title, description, color }) {
         .setDescription(description)
         .setFooter({ text: `${serverName} • Sistema de Whitelist`, iconURL: guildIcon })
         .setTimestamp();
+}
+
+async function replyEphemeralAutoDelete(interaction, noticeOpts, delayMs = 5000) {
+    const embed = buildEphemeralNotice(interaction.guild, noticeOpts);
+    try {
+        if (interaction.deferred || interaction.replied) {
+            await interaction.editReply({ embeds: [embed] });
+        } else {
+            await interaction.reply({ embeds: [embed], ephemeral: true });
+        }
+        setTimeout(() => {
+            interaction.deleteReply().catch(() => {});
+        }, delayMs);
+    } catch (_) { }
 }
 
 // ==========================================
@@ -727,38 +755,29 @@ function initWhitelistSystem(client, hooks = {}) {
 
                 // Verificar si ya tiene el rol WL (y no tiene Sin WL)
                 if (settings.roleWlId && member.roles?.cache?.has(settings.roleWlId) && (!settings.roleSinWlId || !member.roles?.cache?.has(settings.roleSinWlId))) {
-                    return interaction.reply({
-                        embeds: [buildEphemeralNotice(interaction.guild, {
-                            title: '✅ Ya tienes Whitelist',
-                            description: `Ya cuentas con el rol <@&${settings.roleWlId}>. No necesitas volver a enviar el formulario.`,
-                            color: 0x2ECC71
-                        })],
-                        ephemeral: true
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '✅ Ya tienes Whitelist',
+                        description: `Ya cuentas con el rol <@&${settings.roleWlId}>. No necesitas volver a enviar el formulario.`,
+                        color: 0x2ECC71
                     });
                 }
 
                 // Restricción estricta: SOLO personas con el rol SIN WL
                 if (settings.roleSinWlId && !member.roles?.cache?.has(settings.roleSinWlId)) {
-                    return interaction.reply({
-                        embeds: [buildEphemeralNotice(interaction.guild, {
-                            title: '⛔ Acceso Restringido',
-                            description: `Este formulario de Whitelist solo está habilitado para usuarios con el rol <@&${settings.roleSinWlId}>.`,
-                            color: 0xE74C3C
-                        })],
-                        ephemeral: true
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '⛔ Acceso Restringido',
+                        description: `Este formulario de Whitelist solo está habilitado para usuarios con el rol <@&${settings.roleSinWlId}>.`,
+                        color: 0xE74C3C
                     });
                 }
 
                 // Comprobar si ya tiene una solicitud pendiente en revisión
                 const existingPending = await hasPendingWlApp(interaction.guild.id, interaction.user.id);
                 if (existingPending) {
-                    return interaction.reply({
-                        embeds: [buildEphemeralNotice(interaction.guild, {
-                            title: '⏳ Ya tienes una solicitud en revisión',
-                            description: 'Ya enviaste una solicitud de Whitelist que está pendiente de revisión por el Staff. Recibirás un mensaje privado (DM) en cuanto se resuelva.',
-                            color: 0xF1C40F
-                        })],
-                        ephemeral: true
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '⏳ Ya tienes una solicitud en revisión',
+                        description: 'Ya enviaste una solicitud de Whitelist que está pendiente de revisión por el Staff. Recibirás un mensaje privado (DM) en cuanto se resuelva.',
+                        color: 0xF1C40F
                     });
                 }
 
@@ -777,23 +796,19 @@ function initWhitelistSystem(client, hooks = {}) {
 
                 // Doble validación de seguridad por rol SIN WL
                 if (settings.roleSinWlId && !member.roles?.cache?.has(settings.roleSinWlId)) {
-                    return interaction.editReply({
-                        embeds: [buildEphemeralNotice(guild, {
-                            title: '⛔ Acceso Restringido',
-                            description: `Solo los usuarios con el rol <@&${settings.roleSinWlId}> pueden enviar la solicitud de Whitelist.`,
-                            color: 0xE74C3C
-                        })]
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '⛔ Acceso Restringido',
+                        description: `Solo los usuarios con el rol <@&${settings.roleSinWlId}> pueden enviar la solicitud de Whitelist.`,
+                        color: 0xE74C3C
                     });
                 }
 
                 const existingPending = await hasPendingWlApp(guild.id, interaction.user.id);
                 if (existingPending) {
-                    return interaction.editReply({
-                        embeds: [buildEphemeralNotice(guild, {
-                            title: '⏳ Solicitud ya en revisión',
-                            description: 'Ya tienes una solicitud pendiente. Espera a que el Staff la revise.',
-                            color: 0xF1C40F
-                        })]
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '⏳ Solicitud ya en revisión',
+                        description: 'Ya tienes una solicitud pendiente. Espera a que el Staff la revise.',
+                        color: 0xF1C40F
                     });
                 }
 
@@ -802,12 +817,10 @@ function initWhitelistSystem(client, hooks = {}) {
                     : null;
 
                 if (!reviewChannel || !reviewChannel.isTextBased()) {
-                    return interaction.editReply({
-                        embeds: [buildEphemeralNotice(guild, {
-                            title: '⚠️ Canal de Revisión No Configurado',
-                            description: 'El equipo de administración todavía no ha configurado el canal de revisión de Whitelist (`!setwl-canal`).',
-                            color: 0xE74C3C
-                        })]
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '⚠️ Canal de Revisión No Configurado',
+                        description: 'El equipo de administración todavía no ha configurado el canal de revisión de Whitelist (`!setwl-canal`).',
+                        color: 0xE74C3C
                     });
                 }
 
@@ -847,12 +860,10 @@ function initWhitelistSystem(client, hooks = {}) {
                 });
 
                 if (!sentReview) {
-                    return interaction.editReply({
-                        embeds: [buildEphemeralNotice(guild, {
-                            title: '❌ Error al Enviar',
-                            description: 'No se pudo enviar tu solicitud al canal de revisión. Avisa a un miembro del Staff.',
-                            color: 0xE74C3C
-                        })]
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '❌ Error al Enviar',
+                        description: 'No se pudo enviar tu solicitud al canal de revisión. Avisa a un miembro del Staff.',
+                        color: 0xE74C3C
                     });
                 }
 
@@ -864,14 +875,12 @@ function initWhitelistSystem(client, hooks = {}) {
                     client.notifyTicketMonitor(guild.id);
                 }
 
-                // Confirmación efímera al solicitante
-                await interaction.editReply({
-                    embeds: [buildEphemeralNotice(guild, {
-                        title: '✅ Solicitud de Whitelist Enviada',
-                        description: 'Tu solicitud se ha enviado correctamente. Nuestro equipo de Staff la revisará lo antes posible y recibirás la respuesta por **Mensaje Privado (DM)**. ¡Gracias por tu interés!',
-                        color: 0x2ECC71
-                    })]
-                });
+                // Confirmación efímera al solicitante (se autoelimina a los 5s)
+                await replyEphemeralAutoDelete(interaction, {
+                    title: '✅ Solicitud de Whitelist Enviada',
+                    description: 'Tu solicitud se ha enviado correctamente. Nuestro equipo de Staff la revisará lo antes posible y recibirás la respuesta por **Mensaje Privado (DM)**. ¡Gracias por tu interés!',
+                    color: 0x2ECC71
+                }, 5000);
 
                 // Ejecutar auditoría Anti-IA automática en segundo plano (justo debajo de la solicitud)
                 if (typeof hooks.runAntiIaAudit === 'function') {
@@ -895,13 +904,10 @@ function initWhitelistSystem(client, hooks = {}) {
             // C) Botones "✅ Aprobar" o "❌ Denegar" -> Validar Staff y abrir Modal de Decisión
             if (interaction.isButton() && (interaction.customId.startsWith('wl_sys_approve:') || interaction.customId.startsWith('wl_sys_deny:'))) {
                 if (!isGuildStaff(interaction.member)) {
-                    return interaction.reply({
-                        embeds: [buildEphemeralNotice(interaction.guild, {
-                            title: '⛔ Sin Permisos',
-                            description: 'Solo el equipo de Staff puede aprobar o denegar solicitudes de Whitelist.',
-                            color: 0xE74C3C
-                        })],
-                        ephemeral: true
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '⛔ Sin Permisos',
+                        description: 'Solo el equipo de Staff puede aprobar o denegar solicitudes de Whitelist.',
+                        color: 0xE74C3C
                     });
                 }
 
@@ -910,24 +916,18 @@ function initWhitelistSystem(client, hooks = {}) {
                 const app = await fetchWlApp(interaction.guild.id, appId);
 
                 if (!app) {
-                    return interaction.reply({
-                        embeds: [buildEphemeralNotice(interaction.guild, {
-                            title: '⚠️ Solicitud no encontrada',
-                            description: 'No se encontró esta solicitud en la base de datos.',
-                            color: 0xF1C40F
-                        })],
-                        ephemeral: true
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '⚠️ Solicitud no encontrada',
+                        description: 'No se encontró esta solicitud en la base de datos.',
+                        color: 0xF1C40F
                     });
                 }
 
                 if (app.status !== 'pending') {
-                    return interaction.reply({
-                        embeds: [buildEphemeralNotice(interaction.guild, {
-                            title: 'ℹ️ Ya Resuelta',
-                            description: `Esta solicitud ya fue resuelta como **${app.status === 'approved' ? 'Aprobada' : 'Denegada'}** por ${app.decidedBy ? `<@${app.decidedBy}>` : 'Staff'}.`,
-                            color: 0x95A5A6
-                        })],
-                        ephemeral: true
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: 'ℹ️ Ya Resuelta',
+                        description: `Esta solicitud ya fue resuelta como **${app.status === 'approved' ? 'Aprobada' : 'Denegada'}** por ${app.decidedBy ? `<@${app.decidedBy}>` : 'Staff'}.`,
+                        color: 0x95A5A6
                     });
                 }
 
@@ -940,12 +940,10 @@ function initWhitelistSystem(client, hooks = {}) {
                 await interaction.deferReply({ ephemeral: true }).catch(() => {});
 
                 if (!isGuildStaff(interaction.member)) {
-                    return interaction.editReply({
-                        embeds: [buildEphemeralNotice(interaction.guild, {
-                            title: '⛔ Sin Permisos',
-                            description: 'Solo el equipo de Staff puede resolver solicitudes de Whitelist.',
-                            color: 0xE74C3C
-                        })]
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '⛔ Sin Permisos',
+                        description: 'Solo el equipo de Staff puede resolver solicitudes de Whitelist.',
+                        color: 0xE74C3C
                     });
                 }
 
@@ -953,12 +951,10 @@ function initWhitelistSystem(client, hooks = {}) {
                 const appId = interaction.customId.split(':')[1];
 
                 if (decidingLocks.has(appId)) {
-                    return interaction.editReply({
-                        embeds: [buildEphemeralNotice(interaction.guild, {
-                            title: '⏳ Procesando',
-                            description: 'Otro miembro del Staff está resolviendo esta misma solicitud ahora mismo.',
-                            color: 0xF1C40F
-                        })]
+                    return replyEphemeralAutoDelete(interaction, {
+                        title: '⏳ Procesando',
+                        description: 'Otro miembro del Staff está resolviendo esta misma solicitud ahora mismo.',
+                        color: 0xF1C40F
                     });
                 }
 
@@ -969,22 +965,18 @@ function initWhitelistSystem(client, hooks = {}) {
                     const app = await fetchWlApp(guild.id, appId);
 
                     if (!app) {
-                        return interaction.editReply({
-                            embeds: [buildEphemeralNotice(guild, {
-                                title: '⚠️ Solicitud no encontrada',
-                                description: 'No se encontró esta solicitud en la base de datos.',
-                                color: 0xF1C40F
-                            })]
+                        return replyEphemeralAutoDelete(interaction, {
+                            title: '⚠️ Solicitud no encontrada',
+                            description: 'No se encontró esta solicitud en la base de datos.',
+                            color: 0xF1C40F
                         });
                     }
 
                     if (app.status !== 'pending') {
-                        return interaction.editReply({
-                            embeds: [buildEphemeralNotice(guild, {
-                                title: 'ℹ️ Ya Resuelta',
-                                description: `Esta solicitud ya fue resuelta como **${app.status === 'approved' ? 'Aprobada' : 'Denegada'}**.`,
-                                color: 0x95A5A6
-                            })]
+                        return replyEphemeralAutoDelete(interaction, {
+                            title: 'ℹ️ Ya Resuelta',
+                            description: `Esta solicitud ya fue resuelta como **${app.status === 'approved' ? 'Aprobada' : 'Denegada'}**.`,
+                            color: 0x95A5A6
                         });
                     }
 
@@ -1074,17 +1066,15 @@ function initWhitelistSystem(client, hooks = {}) {
                         client.notifyTicketMonitor(guild.id);
                     }
 
-                    // 7. Confirmación efímera al Staff
-                    await interaction.editReply({
-                        embeds: [buildEphemeralNotice(guild, {
-                            title: isApproved ? '✅ Solicitud de Whitelist Aprobada' : '❌ Solicitud de Whitelist Denegada',
-                            description:
-                                `La solicitud de **📋 Whitelist** de <@${app.applicantId}> ha sido **${isApproved ? 'Aprobada' : 'Denegada'}**.` +
-                                roleStatusNote +
-                                `\n📩 **Notificación por DM:** ${dmDelivered ? '✅ Enviada correctamente' : '⚠️ El usuario tiene los DMs cerrados'}`,
-                            color: isApproved ? 0x2ECC71 : 0xE74C3C
-                        })]
-                    });
+                    // 7. Confirmación efímera al Staff (se autoelimina a los 5s)
+                    await replyEphemeralAutoDelete(interaction, {
+                        title: isApproved ? '✅ Solicitud de Whitelist Aprobada' : '❌ Solicitud de Whitelist Denegada',
+                        description:
+                            `La solicitud de **📋 Whitelist** de <@${app.applicantId}> ha sido **${isApproved ? 'Aprobada' : 'Denegada'}**.` +
+                            roleStatusNote +
+                            `\n📩 **Notificación por DM:** ${dmDelivered ? '✅ Enviada correctamente' : '⚠️ El usuario tiene los DMs cerrados'}`,
+                        color: isApproved ? 0x2ECC71 : 0xE74C3C
+                    }, 5000);
                 } finally {
                     decidingLocks.delete(appId);
                 }

@@ -3705,8 +3705,6 @@ async function sendDeniedNotification({ userMention, staffName = 'Equipo de Staf
             `📖 Te recomendamos corregir lo indicado y repasar los conceptos de rol y la normativa antes de volver a postularte.\n\n` +
             `📝 **| Puedes repasar la normativa en,**\n` +
             `> ${canalNormativas} ❗\n\n` +
-            `📁 **| Si tienes alguna duda consulta en,**\n` +
-            `> ${canalTickets} ❗\n\n` +
             `\uD83C\uDDEA\uD83C\uDDF8 **| VALLECAS RP • Sistema de Whitelist |** \uD83C\uDDEA\uD83C\uDDF8\n\n` +
             `👤 **Solicitante:** ${userMention}\n` +
             `🛡️ **Decidido Por:** ${staffName}`
