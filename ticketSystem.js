@@ -1987,7 +1987,6 @@ function initTicketSystem(client) {
             }
 
             for (const guild of client.guilds.cache.values()) {
-                if (guildManager.isPrimaryGuild(guild.id)) continue;
                 const cats = getGuildTicketCategories(guild);
                 const catIdToType = new Map();
                 for (const t of TICKET_TYPES) {
