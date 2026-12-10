@@ -203,10 +203,8 @@ async function getWhitelistStats(guildId) {
 // ==========================================
 function buildWlPanelPayload(guild) {
     const v = guildManager.resolveGuildVisuals(guild?.id, 'whitelist');
-    const settings = getGuildWlSettings(guild?.id);
     const serverName = v.name || guild?.name || 'VALLECAS RP';
     const iconUrl = v.logoUrl || guild?.iconURL?.({ size: 256 }) || undefined;
-    const sinWlTag = settings.roleSinWlId ? `<@&${settings.roleSinWlId}>` : '`Sin WL`';
 
     const embed = new EmbedBuilder()
         .setColor(v.color)
@@ -220,9 +218,9 @@ function buildWlPanelPayload(guild) {
             `👋 ¡Bienvenido al acceso oficial de **${serverName}** 🇪🇸!\n\n` +
             `Pulsa el botón verde de abajo para abrir y rellenar tu **formulario oficial de Whitelist**.\n\n` +
             `📌 **| Información importante:**\n` +
+            `> 🔞 **Edad mínima obligatoria:** **+18**.\n` +
             `> ⏱️ La revisión suele hacerse **en el mismo día**, aunque puede tardar un poco más según el volumen.\n` +
             `> ⚠️ Si la Whitelist está **incompleta**, poco elaborada o generada con **IA**, será **denegada automáticamente**.\n` +
-            `> 🎭 Requisito exclusivo: tener el rol ${sinWlTag} • Edad recomendada **(+16) / (+18)**.\n` +
             `> 📩 Recibirás el resultado automáticamente por **Mensaje Privado (DM)** y en el canal oficial.\n\n` +
             `✨ *Gracias por tu paciencia. ¡Que empiece tu historia en **${serverName}**!* ✨`
         )
@@ -336,6 +334,14 @@ function buildWlDecisionModal(action, appId) {
     return modal;
 }
 
+function formatQuoteAnswer(val, max = 1400) {
+    const raw = trimField(val, max);
+    return raw
+        .split(/\r?\n/)
+        .map(line => `> ${line.trim() || '\u200B'}`)
+        .join('\n');
+}
+
 function buildReviewEmbed(guild, app) {
     const v = guildManager.resolveGuildVisuals(guild?.id);
     const settings = getGuildWlSettings(guild?.id);
@@ -352,6 +358,25 @@ function buildReviewEmbed(guild, app) {
     const submittedTs = Math.floor(new Date(app.submittedAt || Date.now()).getTime() / 1000);
     const decidedTs = app.decidedAt ? Math.floor(new Date(app.decidedAt).getTime() / 1000) : null;
 
+    let qaDesc =
+        `<@${app.applicantId}> ha enviado una solicitud para **📋 Whitelist**.\n\n` +
+        `────────────────────────────\n\n` +
+        `🎭 **| ¿Qué es el Rol?**\n` +
+        `${formatQuoteAnswer(app.answers?.q1, 500)}\n\n` +
+        `❤️ **| Valoración de Vida**\n` +
+        `${formatQuoteAnswer(app.answers?.q2, 500)}\n\n` +
+        `💀 **| Vida Única — Muerte Permanente (PKT)**\n` +
+        `${formatQuoteAnswer(app.answers?.q3, 250)}\n\n` +
+        `📖 **| Historia del Personaje**\n` +
+        `${formatQuoteAnswer(app.answers?.q4, 1800)}\n\n` +
+        `🪪 **| Datos OOC del Jugador**\n` +
+        `${formatQuoteAnswer(app.answers?.q5, 350)}\n\n` +
+        `────────────────────────────`;
+
+    if (qaDesc.length > 4050) {
+        qaDesc = `${qaDesc.slice(0, 4020)}...\n\n────────────────────────────`;
+    }
+
     const embed = new EmbedBuilder()
         .setColor(color)
         .setAuthor({
@@ -359,14 +384,7 @@ function buildReviewEmbed(guild, app) {
             iconURL: app.applicantAvatar || guildIcon
         })
         .setTitle(title)
-        .setDescription(`<@${app.applicantId}> ha enviado una solicitud para **📋 Whitelist**.`)
-        .addFields(
-            { name: '🎭 ¿QUÉ ES EL ROL?', value: trimField(app.answers?.q1), inline: false },
-            { name: '❤️ VALORACIÓN DE VIDA', value: trimField(app.answers?.q2), inline: false },
-            { name: '💀 VIDA ÚNICA - MUERTE PERMANENTE PKT', value: trimField(app.answers?.q3), inline: false },
-            { name: '📖 HISTORIA DE TU PERSONAJE (OBLIGATORIO)', value: trimField(app.answers?.q4), inline: false },
-            { name: '🪪 DATOS OOC DEL JUGADOR (OBLIGATORIO)', value: trimField(app.answers?.q5), inline: false }
-        );
+        .setDescription(qaDesc);
 
     if (guildIcon && !guildIcon.startsWith('attachment://')) {
         embed.setThumbnail(guildIcon);
@@ -430,10 +448,63 @@ function buildReviewButtonsRow(appId) {
 function buildDecisionDmPayload(guild, app, isApproved) {
     const bannerType = isApproved ? 'aprobado' : 'denegado';
     const v = guildManager.resolveGuildVisuals(guild?.id, bannerType);
+    const cfg = v.config || {};
     const serverName = v.name || guild?.name || 'VALLECAS RP';
     const iconUrl = v.logoUrl || guild?.iconURL?.({ size: 256 }) || undefined;
     const submittedTs = Math.floor(new Date(app.submittedAt || Date.now()).getTime() / 1000);
     const decidedTs = Math.floor(new Date(app.decidedAt || Date.now()).getTime() / 1000);
+
+    const canalNormativas = cfg.CHANNEL_NORMATIVAS_ID ? `<#${cfg.CHANNEL_NORMATIVAS_ID}>` : (v.isPrimary ? '<#1517530848658849996>' : '`#normativas`');
+    const canalTickets = cfg.CHANNEL_TICKETS_ID ? `<#${cfg.CHANNEL_TICKETS_ID}>` : (v.isPrimary ? '<#1517530849334136844>' : '`#tickets`');
+    const canalGeneral = cfg.CHANNEL_GENERAL_ID ? `<#${cfg.CHANNEL_GENERAL_ID}>` : (v.isPrimary ? '<#1517530849032016002>' : '`#general`');
+    const cleanReason = (app.reason || '').trim();
+    const staffDisplay = app.decidedBy ? `<@${app.decidedBy}>` : 'Equipo de Staff';
+
+    let description;
+    if (isApproved) {
+        const reasonBlock = cleanReason
+            ? `💬 **| Mensaje del Equipo de Staff:**\n${formatQuoteAnswer(cleanReason, 900)}\n\n`
+            : '';
+
+        description =
+            `\u200B\n` +
+            `✨ ¡Enhorabuena **<@${app.applicantId}>**! Tu solicitud de Whitelist en **${serverName}** 🇪🇸 ha sido **aprobada con éxito** por el equipo de Staff.\n\n` +
+            `────────────────────────────\n\n` +
+            reasonBlock +
+            `📌 **| Detalles de tu Solicitud:**\n` +
+            `> 🏙️ **Servidor:** **${serverName}**\n` +
+            `> 📅 **Enviada:** <t:${submittedTs}:f>\n` +
+            `> ✅ **Aprobada:** <t:${decidedTs}:f>\n` +
+            `> 🛡️ **Aprobado por:** ${staffDisplay}\n\n` +
+            `🚀 **| Primeros pasos en la ciudad:**\n` +
+            `> 🎭 Ya tienes asignado tu rol oficial de **Whitelist**.\n` +
+            `> 📝 **Normativas:** ${canalNormativas} ❗\n` +
+            `> 📁 **¿Dudas o soporte?:** ${canalTickets} ❗\n` +
+            `> 🌍 **Comunidad:** ${canalGeneral} ❗\n\n` +
+            `🇪🇸 **| ¡Bienvenido a ${serverName}! |** 🇪🇸`;
+    } else {
+        const reasonText = cleanReason
+            ? formatQuoteAnswer(cleanReason, 900)
+            : '> *No se especificó un motivo concreto. Revisa las normativas y desarrolla con más detalle tu historia de personaje y los conceptos de rol.*';
+
+        description =
+            `\u200B\n` +
+            `⚠️ Hola **<@${app.applicantId}>**, lamentamos informarte de que en esta ocasión tu solicitud de Whitelist en **${serverName}** 🇪🇸 **ha sido denegada**.\n\n` +
+            `────────────────────────────\n\n` +
+            `📋 **| Motivo de la Denegación:**\n` +
+            `${reasonText}\n\n` +
+            `📌 **| Detalles de tu Solicitud:**\n` +
+            `> 🏙️ **Servidor:** **${serverName}**\n` +
+            `> 📅 **Enviada:** <t:${submittedTs}:f>\n` +
+            `> ❌ **Revisada:** <t:${decidedTs}:f>\n` +
+            `> 🛡️ **Revisado por:** ${staffDisplay}\n\n` +
+            `💡 **| ¿Cómo mejorar para tu próxima postulación?**\n` +
+            `> • Corrige el **motivo indicado arriba** antes de enviar tu nuevo formulario.\n` +
+            `> • Repasa la normativa oficial en ${canalNormativas} ❗\n` +
+            `> • Si tienes alguna duda, abre ticket en ${canalTickets} ❗\n` +
+            `> • Conservas tu acceso para **volver a postularte** cuando estés listo.\n\n` +
+            `🇪🇸 **| ¡Te esperamos pronto en ${serverName}! |** 🇪🇸`;
+    }
 
     const embed = new EmbedBuilder()
         .setColor(isApproved ? 0x2ECC71 : 0xE74C3C)
@@ -441,17 +512,8 @@ function buildDecisionDmPayload(guild, app, isApproved) {
             name: `SISTEMA DE WHITELIST | ${serverName}`,
             iconURL: iconUrl
         })
-        .setTitle(isApproved ? '🎉 Whitelist • Solicitud Aprobada' : '❌ Whitelist • Solicitud Denegada')
-        .setDescription(
-            isApproved
-                ? `¡Enhorabuena! Tu solicitud de Whitelist en **${serverName}** ha sido **aprobada** por el equipo de Staff.\n\nYa tienes tu rol oficial asignado para acceder a la ciudad. ¡Disfruta del roleplay! 🇪🇸`
-                : `Gracias por presentar tu solicitud en **${serverName}**. Lamentablemente, **no ha sido aprobada** en esta ocasión.\n\nTe animamos a repasar nuestras normativas y volver a intentarlo cuando estés listo.`
-        )
-        .addFields(
-            { name: 'Servidor', value: `**${serverName}**`, inline: true },
-            { name: 'Enviada', value: `<t:${submittedTs}:f>`, inline: true },
-            { name: 'Decidida', value: `<t:${decidedTs}:f>`, inline: true }
-        )
+        .setTitle(isApproved ? '🎉 ¡WHITELIST APROBADA!' : '❌ ¡WHITELIST DENEGADA!')
+        .setDescription(description)
         .setFooter({
             text: isApproved ? `${serverName} • ¡Bienvenido a la ciudad!` : `${serverName} • Sistema Oficial de Whitelist`,
             iconURL: iconUrl
@@ -460,11 +522,6 @@ function buildDecisionDmPayload(guild, app, isApproved) {
 
     if (iconUrl) embed.setThumbnail(iconUrl);
     if (v.bannerUrl) embed.setImage(v.bannerUrl);
-
-    // Razón compartida con el solicitante (NUNCA incluir privateNote)
-    if (app.reason && app.reason.trim()) {
-        embed.addFields({ name: 'Razón', value: trimField(app.reason, 900), inline: false });
-    }
 
     const components = [];
     if (guild?.id) {
@@ -514,11 +571,31 @@ function initWhitelistSystem(client, hooks = {}) {
             }
             for (const guild of client.guilds.cache.values()) {
                 const Model = getWlModelForGuild(guild.id);
-                if (!Model) continue;
-                const pendingDocs = await Model.find({ guildId: guild.id, status: 'pending' }).lean().catch(() => []);
-                for (const doc of pendingDocs) {
-                    memoryApps.set(doc.appId, doc);
+                if (Model) {
+                    const pendingDocs = await Model.find({ guildId: guild.id, status: 'pending' }).lean().catch(() => []);
+                    for (const doc of pendingDocs) {
+                        memoryApps.set(doc.appId, doc);
+                    }
                 }
+
+                // Auto-sincronizar el texto del panel !panel-wl ya publicado al reiniciar
+                try {
+                    const s = getGuildWlSettings(guild.id);
+                    if (s.panelChannelId && s.panelMessageId) {
+                        const panCh = guild.channels.cache.get(s.panelChannelId) || await guild.channels.fetch(s.panelChannelId).catch(() => null);
+                        if (panCh && panCh.isTextBased()) {
+                            const panMsg = await panCh.messages.fetch(s.panelMessageId).catch(() => null);
+                            if (panMsg && panMsg.editable) {
+                                const curDesc = panMsg.embeds?.[0]?.description || '';
+                                const fresh = buildWlPanelPayload(guild);
+                                const freshDesc = fresh.embeds?.[0]?.description || '';
+                                if (curDesc !== freshDesc) {
+                                    await panMsg.edit(fresh).catch(() => {});
+                                }
+                            }
+                        }
+                    }
+                } catch (_) { }
             }
         } catch (_) { }
     };
@@ -986,9 +1063,9 @@ function initWhitelistSystem(client, hooks = {}) {
                         const staffMention = `<@${interaction.user.id}>`;
                         const userMention = `<@${app.applicantId}>`;
                         if (isApproved && typeof hooks.sendApprovedNotification === 'function' && guildManager.isPrimaryGuild(guild.id)) {
-                            await hooks.sendApprovedNotification({ userMention, staffName: staffMention }).catch(() => {});
+                            await hooks.sendApprovedNotification({ userMention, staffName: staffMention, reason }).catch(() => {});
                         } else if (!isApproved && typeof hooks.sendDeniedNotification === 'function' && guildManager.isPrimaryGuild(guild.id)) {
-                            await hooks.sendDeniedNotification({ userMention, staffName: staffMention }).catch(() => {});
+                            await hooks.sendDeniedNotification({ userMention, staffName: staffMention, reason }).catch(() => {});
                         }
                     } catch (_) { }
 

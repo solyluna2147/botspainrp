@@ -116,6 +116,7 @@ const client = new Client({
         Partials.GuildMember
     ]
 });
+client.setMaxListeners(30);
 
 // ==========================================
 // CONFIGURACIÓN DINÁMICA Y PERSISTENTE (CONFIG.JSON / MONGODB CLOUD)
@@ -3634,7 +3635,7 @@ async function sendApprovedNotification({ userMention, staffName = 'Equipo de St
     return { success: true, channelId: targetChannelId, messageId: sentMsg.id };
 }
 
-async function sendDeniedNotification({ userMention, staffName = 'Equipo de Staff' }) {
+async function sendDeniedNotification({ userMention, staffName = 'Equipo de Staff', reason = '' }) {
     const targetChannelId = (botConfig.CHANNEL_DENEGADOS_ID || botConfig.CHANNEL_APROBADOS_ID) || '1550880724930797610';
     const targetChannel = await client.channels.fetch(targetChannelId).catch(err => {
         console.error(`❌ [ERROR CANAL] No se pudo obtener el canal con ID ${targetChannelId}:`, err.message);
@@ -3698,7 +3699,10 @@ async function sendDeniedNotification({ userMention, staffName = 'Equipo de Staf
         .setDescription(
             `\u200B\n` +
             `⚠️ Hola **${userMention}**, lamentamos informarte que tu solicitud de Whitelist ha sido denegada por el equipo de Staff de **VALLECAS RP** \uD83C\uDDEA\uD83C\uDDF8.\n\n` +
-            `📖 Te recomendamos repasar los conceptos de rol y la normativa antes de volver a postularte.\n\n` +
+            (reason && String(reason).trim()
+                ? `📋 **| Motivo de la Denegación:**\n> ${String(reason).trim().replace(/\r?\n/g, '\n> ')}\n\n`
+                : '') +
+            `📖 Te recomendamos corregir lo indicado y repasar los conceptos de rol y la normativa antes de volver a postularte.\n\n` +
             `📝 **| Puedes repasar la normativa en,**\n` +
             `> ${canalNormativas} ❗\n\n` +
             `📁 **| Si tienes alguna duda consulta en,**\n` +
