@@ -177,7 +177,7 @@ let tokenStats = createEmptyTokenStats();
 let tokensPanelRef = null; // { channelId, messageId }
 let lastDailyResetPanelDate = ''; // Última fecha UTC (YYYY-MM-DD) en la que se auto-actualizó el panel al reiniciar cupos
 const slotTpmCooldowns = new Map(); // slotKey -> timestamp (ms) hasta que pase el cooldown temporal por TPM
-let keyRoundRobinCursor = 0; // Balanceador rotativo para repartir consultas simultáneas entre todos los núcleos
+// Orden estricto por prioridad: siempre usa Servidor 1 (Principal) al 100% antes de pasar al siguiente respaldo.
 
 function ensureTodayTokenStats() {
     const today = getUtcDateKey();
@@ -932,16 +932,12 @@ async function queryGroqAI(userQuestion, isUserMode = false, client = null, guil
 
         ensureTodayTokenStats();
 
-        // Construir cola de intentos con balanceo rotativo entre núcleos:
-        // Prioriza el mejor modelo repartido en round-robin entre todos los servidores para soportar decenas de usuarios simultáneos sin chocar con límites TPM.
-        const startOffset = apiKeys.length > 0 ? (keyRoundRobinCursor++ % apiKeys.length) : 0;
-        const rotatedKeys = apiKeys.length > 1
-            ? [...apiKeys.slice(startOffset), ...apiKeys.slice(0, startOffset)]
-            : apiKeys;
-
+        // Orden estricto por prioridad de API Key:
+        // Siempre empieza por Servidor 1 (Principal) y agota TODOS sus modelos (100%) antes de saltar a Servidor 2, 3, etc.
+        // Si hubo un fallo puntual o enfriamiento temporal (25s), en la siguiente consulta vuelve a intentar Servidor 1 automáticamente.
         const allSlots = [];
-        for (const modelCfg of GROQ_MODELS) {
-            for (const keyObj of rotatedKeys) {
+        for (const keyObj of apiKeys) {
+            for (const modelCfg of GROQ_MODELS) {
                 allSlots.push({ keyObj, modelCfg, slotKey: getSlotKey(keyObj.idx, modelCfg.id) });
             }
         }
@@ -953,7 +949,9 @@ async function queryGroqAI(userQuestion, isUserMode = false, client = null, guil
             ? [...readySlots, ...coolingSlots]
             : (notExhausted.length > 0 ? notExhausted : allSlots);
 
+        const skipKeyIdxs = new Set();
         for (const { keyObj, modelCfg, slotKey } of slotsToTry) {
+            if (skipKeyIdxs.has(keyObj.idx)) continue;
             try {
                 const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
                     method: 'POST',
@@ -1012,7 +1010,19 @@ async function queryGroqAI(userQuestion, isUserMode = false, client = null, guil
                     updateTokensPanel(client);
                     continue;
                 } else {
-                    console.error(`⚠️ [CONSULTAS AI Error ${keyObj.label} / ${modelCfg.id}]:`, res.status, await res.text().catch(() => ''));
+                    const errText = await res.text().catch(() => '');
+                    console.error(`⚠️ [CONSULTAS AI Error ${keyObj.label} / ${modelCfg.id}]:`, res.status, errText);
+                    const isKeyDisabled = res.status === 401 || res.status === 403 || /organization_restricted|invalid_api_key|account.*deactivated/i.test(errText);
+                    if (isKeyDisabled) {
+                        skipKeyIdxs.add(keyObj.idx);
+                        for (const m of GROQ_MODELS) {
+                            const sKey = getSlotKey(keyObj.idx, m.id);
+                            if (tokenStats.models[sKey]) tokenStats.models[sKey].exhausted = true;
+                        }
+                        console.warn(`🚫 [CONSULTAS AI] ${keyObj.label} restringida o inválida. Desactivada por hoy automáticamente.`);
+                        saveTokenStats();
+                        updateTokensPanel(client);
+                    }
                     continue;
                 }
             } catch (netErr) {

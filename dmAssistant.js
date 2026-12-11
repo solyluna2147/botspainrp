@@ -1693,6 +1693,10 @@ async function queryDmAI(userId, userMessage, client = null, authorName = '') {
                 } else if (res.status === 429) {
                     continue;
                 } else {
+                    const errTxt = await res.text().catch(() => '');
+                    if (res.status === 401 || res.status === 403 || /organization_restricted|invalid_api_key|account.*deactivated/i.test(errTxt)) {
+                        break; // Saltar esta API key entera y probar la siguiente
+                    }
                     continue;
                 }
             } catch (e) {

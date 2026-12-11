@@ -11428,7 +11428,7 @@ client.on('presenceUpdate', async (oldPresence, newPresence) => {
 
         // Si se configuró un rol de streamer específico en ESTE servidor, comprobar que el usuario lo tenga
         const gCfgPres = guildManager.getGuildConfig(gIdPres);
-        const guildStreamerRoleId = gCfgPres.ROLE_STREAMER_ID || (guildManager.isPrimaryGuild(gIdPres) ? ROLE_STREAMER_ID : '');
+        const guildStreamerRoleId = gCfgPres.ROLE_STREAMER_ID || (guildManager.isPrimaryGuild(gIdPres) ? (botConfig.ROLE_STREAMER_ID || '') : '');
         if (guildStreamerRoleId) {
             const member = newPresence.member || await newPresence.guild.members.fetch(userId).catch(() => null);
             if (!member || !member.roles.cache.has(guildStreamerRoleId)) {
