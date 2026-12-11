@@ -1488,7 +1488,7 @@ function initConsultasAI(client) {
 
                 const toSlotLabel = (envName) => {
                     const m = String(envName || '').match(/_(\d+)$/);
-                    return `Slot #${m ? m[1] : '1'}`;
+                    return `Núcleo de IA (${m ? m[1] : '1'})`;
                 };
 
                 const lines = audit.results.map(r => {
@@ -1497,7 +1497,7 @@ function initConsultasAI(client) {
                         return `> ❌ \`${slotTag}\` ➔ **Restringido / Inactivo** *(Omitido automáticamente)*`;
                     }
                     const icon = r.status === 'ok' ? '✅' : '⚠️';
-                    const roleTxt = r.nucleusIdx === 1 ? 'Núcleo IA 1 (Principal)' : `Núcleo IA ${r.nucleusIdx} (Respaldo ${r.nucleusIdx - 1})`;
+                    const roleTxt = r.nucleusIdx === 1 ? 'Principal' : `Respaldo ${r.nucleusIdx - 1}`;
                     const cleanDetail = r.status === 'ok' ? 'Operativo' : r.detail;
                     return `> ${icon} \`${slotTag}\` ➔ **${roleTxt}** • ${cleanDetail}`;
                 });
