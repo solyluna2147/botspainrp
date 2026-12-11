@@ -133,18 +133,122 @@ const GROQ_MODELS = [
     { id: 'openai/gpt-oss-20b', label: 'Núcleo IA 3 (Respaldo 2)', dailyLimit: 200000, dailyReqLimit: 1000 }
 ];
 
-function getConfiguredApiKeys() {
-    const keys = [];
+const restrictedEnvKeys = new Set();
+global.__vantexRestrictedGroqEnvs = restrictedEnvKeys;
+
+function getAllRawApiKeys() {
+    const raw = [];
     if (process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim()) {
-        keys.push({ idx: 1, key: process.env.GROQ_API_KEY.trim(), label: 'Servidor 1 (Principal)' });
+        raw.push({ envName: 'GROQ_API_KEY', key: process.env.GROQ_API_KEY.trim() });
     }
     for (let i = 2; i <= 25; i++) {
-        const val = process.env[`GROQ_API_KEY_${i}`];
+        const envName = `GROQ_API_KEY_${i}`;
+        const val = process.env[envName];
         if (val && val.trim()) {
-            keys.push({ idx: keys.length + 1, key: val.trim(), label: `Servidor ${keys.length + 1} (Respaldo)` });
+            raw.push({ envName, key: val.trim() });
         }
     }
-    return keys;
+    return raw;
+}
+
+function getConfiguredApiKeys() {
+    const raw = getAllRawApiKeys();
+    const active = [];
+    for (const item of raw) {
+        if (restrictedEnvKeys.has(item.envName)) continue;
+        const idx = active.length + 1;
+        active.push({
+            idx,
+            envName: item.envName,
+            key: item.key,
+            label: idx === 1 ? 'Servidor 1 (Principal)' : `Servidor ${idx} (Respaldo)`
+        });
+    }
+    return active;
+}
+
+async function auditAllGroqKeys() {
+    const raw = getAllRawApiKeys();
+    const results = [];
+    let activeNum = 0;
+
+    for (const item of raw) {
+        let status = 'ok';
+        let detail = 'Activa';
+        try {
+            const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${item.key}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    model: 'openai/gpt-oss-20b',
+                    messages: [{ role: 'user', content: 'ok' }],
+                    max_tokens: 1,
+                    temperature: 0
+                })
+            });
+
+            if (res.ok) {
+                restrictedEnvKeys.delete(item.envName);
+                status = 'ok';
+                detail = 'Activa';
+            } else if (res.status === 429) {
+                restrictedEnvKeys.delete(item.envName);
+                const errText = await res.text().catch(() => '');
+                status = 'rate_limited';
+                detail = /per day|TPD|RPD|daily/i.test(errText) ? 'Activa (cupo diario agotado)' : 'Activa (límite temporal TPM)';
+            } else {
+                const errText = await res.text().catch(() => '');
+                const isBanned = res.status === 401 || res.status === 403 || /organization_restricted|invalid_api_key|account.*deactivated/i.test(errText);
+                if (isBanned) {
+                    restrictedEnvKeys.add(item.envName);
+                    status = 'banned';
+                    detail = /organization_restricted/i.test(errText)
+                        ? 'BANEADA / RESTRINGIDA (organization_restricted)'
+                        : `INVÁLIDA / BLOQUEADA (HTTP ${res.status})`;
+                } else {
+                    restrictedEnvKeys.delete(item.envName);
+                    status = 'warn';
+                    detail = `Aviso HTTP ${res.status}`;
+                }
+            }
+        } catch (err) {
+            status = 'warn';
+            detail = `Error red: ${err.message}`;
+        }
+
+        if (status !== 'banned') {
+            activeNum++;
+        }
+        results.push({
+            envName: item.envName,
+            status,
+            detail,
+            nucleusIdx: status === 'banned' ? null : activeNum
+        });
+    }
+
+    // Reorganizar el índice activo y limpiar slots sobrantes si se retiraron keys baneadas
+    ensureTodayTokenStats();
+    const activeCount = Math.max(1, getConfiguredApiKeys().length);
+    tokenStats.activeKeyIdx = 1;
+    for (const key of Object.keys(tokenStats.models || {})) {
+        const m = key.match(/^k(\d+):/);
+        if (m && parseInt(m[1], 10) > activeCount) {
+            delete tokenStats.models[key];
+        }
+    }
+    await saveTokenStats();
+
+    const bannedList = results.filter(r => r.status === 'banned').map(r => r.envName);
+    console.log(
+        `🔎 [AUDIT APIS GROQ] ${activeNum}/${raw.length} núcleos activos reorganizados.` +
+        (bannedList.length > 0 ? ` 🚫 Restringidas/omitidas: ${bannedList.join(', ')}` : ' ✅ Todas operativas.')
+    );
+
+    return { total: raw.length, activeCount: activeNum, banned: bannedList, results };
 }
 
 function getSlotKey(keyIdx, modelId) {
@@ -242,7 +346,7 @@ function buildTokensPanelEmbed(guildId = null, client = null) {
     const keyCount = Math.max(1, apiKeys.length);
     const perCycleLimit = GROQ_MODELS.reduce((acc, m) => acc + m.dailyLimit, 0);
     const totalLimit = perCycleLimit * keyCount;
-    const activeCycleIdx = tokenStats.activeKeyIdx || 1;
+    const activeCycleIdx = (tokenStats.activeKeyIdx && tokenStats.activeKeyIdx <= keyCount) ? tokenStats.activeKeyIdx : 1;
     let totalUsed = 0;
     let totalReqs = 0;
 
@@ -1015,11 +1119,12 @@ async function queryGroqAI(userQuestion, isUserMode = false, client = null, guil
                     const isKeyDisabled = res.status === 401 || res.status === 403 || /organization_restricted|invalid_api_key|account.*deactivated/i.test(errText);
                     if (isKeyDisabled) {
                         skipKeyIdxs.add(keyObj.idx);
+                        if (keyObj.envName) restrictedEnvKeys.add(keyObj.envName);
                         for (const m of GROQ_MODELS) {
                             const sKey = getSlotKey(keyObj.idx, m.id);
                             if (tokenStats.models[sKey]) tokenStats.models[sKey].exhausted = true;
                         }
-                        console.warn(`🚫 [CONSULTAS AI] ${keyObj.label} restringida o inválida. Desactivada por hoy automáticamente.`);
+                        console.warn(`🚫 [CONSULTAS AI] ${keyObj.label} (${keyObj.envName || 'key'}) restringida o inválida. Retirada y núcleos reorganizados automáticamente.`);
                         saveTokenStats();
                         updateTokensPanel(client);
                     }
@@ -1159,6 +1264,7 @@ function initConsultasAI(client) {
                 }
                 await syncGuildCountFromLogChannel(guild.id).catch(() => {});
             }
+            await auditAllGroqKeys().catch(() => {});
             await runDailyTokensPanelReset('Verificación al arrancar');
             // Limpiar cualquier adjunto huérfano (logo gigante) y reflejar el recuento real de hoy en todos los paneles
             await updateTokensPanel(client).catch(() => {});
@@ -1365,6 +1471,48 @@ function initConsultasAI(client) {
                     files: v.files,
                     components: [buildPanelConsultasRow()]
                 }).catch(e => console.error('Error enviando panel consultas:', e));
+                return;
+            }
+
+            // ==========================================
+            // AUDITORÍA EN VIVO DE APIS GROQ (SOLO OWNER): !test-apis / !revisar-apis
+            // ==========================================
+            if (['!test-apis', '!testapis', '!revisar-apis', '!check-apis', '!apis'].includes(contentLower)) {
+                const isBotOwner = message.author.id === '418558256840179722' || message.author.id === '1308814761269395527';
+                if (!isBotOwner) return;
+                await message.delete().catch(() => {});
+
+                const statusMsg = await message.channel.send('🔎 **Comprobando todas las APIs de IA configuradas...** (esto tarda unos segundos)').catch(() => null);
+                const audit = await auditAllGroqKeys();
+                await updateTokensPanel(client).catch(() => {});
+
+                const lines = audit.results.map(r => {
+                    if (r.status === 'banned') {
+                        return `> ❌ \`${r.envName}\` ➔ **${r.detail}** *(Omitida automáticamente)*`;
+                    }
+                    const icon = r.status === 'ok' ? '✅' : '⚠️';
+                    const roleTxt = r.nucleusIdx === 1 ? 'Núcleo IA 1 (Principal)' : `Núcleo IA ${r.nucleusIdx} (Respaldo ${r.nucleusIdx - 1})`;
+                    return `> ${icon} \`${r.envName}\` ➔ **${roleTxt}** • ${r.detail}`;
+                });
+
+                const summaryBanner = audit.banned.length > 0
+                    ? `🚫 **Detectadas ${audit.banned.length} API(s) baneada(s)/inválida(s):** \`${audit.banned.join('`, `')}\`\n*(Ya han sido retiradas del bot y los **${audit.activeCount} núcleos activos** se han reorganizado automáticamente del 1 al ${audit.activeCount}. Recuerda borrarlas de Railway → Variables cuando puedas.)*`
+                    : `✅ **Todas las APIs (${audit.activeCount}/${audit.total}) están activas y operativas.** Ninguna está baneada.`;
+
+                const { vTok, logoUrl, files: auditFiles } = resolveTokensPanelLogo(message.guild?.id, client);
+                const auditEmbed = new EmbedBuilder()
+                    .setColor(audit.banned.length > 0 ? 0xE67E22 : 0x2ECC71)
+                    .setAuthor({ name: `AUDITORÍA DE NÚCLEOS IA | ${vTok.name}`, iconURL: logoUrl })
+                    .setTitle(`🔎 ESTADO REAL DE APIS (${audit.activeCount}/${audit.total} ACTIVAS)`)
+                    .setDescription(`${summaryBanner}\n\n${lines.join('\n')}`)
+                    .setFooter({ text: `${vTok.name} • Panel !panel-tokens actualizado automáticamente`, iconURL: logoUrl })
+                    .setTimestamp();
+
+                if (statusMsg) {
+                    await statusMsg.edit({ content: '', embeds: [auditEmbed], files: auditFiles }).catch(() => {});
+                } else {
+                    await message.channel.send({ embeds: [auditEmbed], files: auditFiles }).catch(() => {});
+                }
                 return;
             }
 

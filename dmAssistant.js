@@ -257,12 +257,17 @@ function getLogoAttachment() {
 }
 
 function getConfiguredApiKeys() {
+    const restricted = global.__vantexRestrictedGroqEnvs;
     const keys = [];
     if (process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim()) {
-        keys.push(process.env.GROQ_API_KEY.trim());
+        if (!restricted || !restricted.has('GROQ_API_KEY')) {
+            keys.push(process.env.GROQ_API_KEY.trim());
+        }
     }
     for (let i = 2; i <= 25; i++) {
-        const val = process.env[`GROQ_API_KEY_${i}`];
+        const envName = `GROQ_API_KEY_${i}`;
+        if (restricted && restricted.has(envName)) continue;
+        const val = process.env[envName];
         if (val && val.trim()) keys.push(val.trim());
     }
     return keys;
