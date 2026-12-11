@@ -1475,35 +1475,43 @@ function initConsultasAI(client) {
             }
 
             // ==========================================
-            // AUDITORÍA EN VIVO DE APIS GROQ (SOLO OWNER): !test-apis / !revisar-apis
+            // AUDITORÍA EN VIVO DE NÚCLEOS IA (SOLO OWNER): !test-nucleos / !test-apis
             // ==========================================
-            if (['!test-apis', '!testapis', '!revisar-apis', '!check-apis', '!apis'].includes(contentLower)) {
+            if (['!test-nucleos', '!testnucleos', '!revisar-nucleos', '!nucleos', '!test-apis', '!testapis', '!revisar-apis', '!check-apis', '!apis'].includes(contentLower)) {
                 const isBotOwner = message.author.id === '418558256840179722' || message.author.id === '1308814761269395527';
                 if (!isBotOwner) return;
                 await message.delete().catch(() => {});
 
-                const statusMsg = await message.channel.send('🔎 **Comprobando todas las APIs de IA configuradas...** (esto tarda unos segundos)').catch(() => null);
+                const statusMsg = await message.channel.send('🔎 **Comprobando el estado de todos los núcleos IA...** *(un segundo)*').catch(() => null);
                 const audit = await auditAllGroqKeys();
                 await updateTokensPanel(client).catch(() => {});
 
+                const toSlotLabel = (envName) => {
+                    const m = String(envName || '').match(/_(\d+)$/);
+                    return `Slot #${m ? m[1] : '1'}`;
+                };
+
                 const lines = audit.results.map(r => {
+                    const slotTag = toSlotLabel(r.envName);
                     if (r.status === 'banned') {
-                        return `> ❌ \`${r.envName}\` ➔ **${r.detail}** *(Omitida automáticamente)*`;
+                        return `> ❌ \`${slotTag}\` ➔ **Restringido / Inactivo** *(Omitido automáticamente)*`;
                     }
                     const icon = r.status === 'ok' ? '✅' : '⚠️';
                     const roleTxt = r.nucleusIdx === 1 ? 'Núcleo IA 1 (Principal)' : `Núcleo IA ${r.nucleusIdx} (Respaldo ${r.nucleusIdx - 1})`;
-                    return `> ${icon} \`${r.envName}\` ➔ **${roleTxt}** • ${r.detail}`;
+                    const cleanDetail = r.status === 'ok' ? 'Operativo' : r.detail;
+                    return `> ${icon} \`${slotTag}\` ➔ **${roleTxt}** • ${cleanDetail}`;
                 });
 
-                const summaryBanner = audit.banned.length > 0
-                    ? `🚫 **Detectadas ${audit.banned.length} API(s) baneada(s)/inválida(s):** \`${audit.banned.join('`, `')}\`\n*(Ya han sido retiradas del bot y los **${audit.activeCount} núcleos activos** se han reorganizado automáticamente del 1 al ${audit.activeCount}. Recuerda borrarlas de Railway → Variables cuando puedas.)*`
-                    : `✅ **Todas las APIs (${audit.activeCount}/${audit.total}) están activas y operativas.** Ninguna está baneada.`;
+                const bannedSlots = audit.banned.map(toSlotLabel);
+                const summaryBanner = bannedSlots.length > 0
+                    ? `🚫 **Detectado(s) ${bannedSlots.length} núcleo(s) inactivo(s):** \`${bannedSlots.join('`, `')}\`\n*(Ya han sido retirados del sistema y los **${audit.activeCount} núcleos activos** se han reorganizado automáticamente del 1 al ${audit.activeCount}.)*`
+                    : `✅ **Todos los núcleos (${audit.activeCount}/${audit.total}) están activos y operativos.** Ninguno presenta incidencias.`;
 
                 const { vTok, logoUrl, files: auditFiles } = resolveTokensPanelLogo(message.guild?.id, client);
                 const auditEmbed = new EmbedBuilder()
-                    .setColor(audit.banned.length > 0 ? 0xE67E22 : 0x2ECC71)
+                    .setColor(bannedSlots.length > 0 ? 0xE67E22 : 0x2ECC71)
                     .setAuthor({ name: `AUDITORÍA DE NÚCLEOS IA | ${vTok.name}`, iconURL: logoUrl })
-                    .setTitle(`🔎 ESTADO REAL DE APIS (${audit.activeCount}/${audit.total} ACTIVAS)`)
+                    .setTitle(`🔎 ESTADO DE NÚCLEOS IA (${audit.activeCount}/${audit.total} ACTIVOS)`)
                     .setDescription(`${summaryBanner}\n\n${lines.join('\n')}`)
                     .setFooter({ text: `${vTok.name} • Panel !panel-tokens actualizado automáticamente`, iconURL: logoUrl })
                     .setTimestamp();
