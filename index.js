@@ -410,7 +410,7 @@ function loadDynamicConfig() {
         CHANNEL_STREAM_PANEL_ID: process.env.CHANNEL_STREAM_PANEL_ID || '1551998229384536114',
         CHANNEL_STREAMERS_ID: process.env.CHANNEL_STREAMERS_ID || '1517530849032016006',
         CHANNEL_NORMATIVAS_ID: process.env.CHANNEL_NORMATIVAS_ID || '1517530848658849996',
-        CHANNEL_TICKETS_ID: process.env.CHANNEL_TICKETS_ID || '1517530849334136844',
+        CHANNEL_TICKETS_ID: process.env.CHANNEL_TICKETS_ID || '1518087100275097671',
         CHANNEL_GENERAL_ID: process.env.CHANNEL_GENERAL_ID || '1517530849032016002',
         CHANNEL_VALORACION_PANEL_ID: process.env.CHANNEL_VALORACION_PANEL_ID || '1552087566776537148',
         CHANNEL_VALORACIONES_ID: process.env.CHANNEL_VALORACIONES_ID || '1552087605980561448',
@@ -3584,7 +3584,7 @@ async function sendApprovedNotification({ userMention, staffName = 'Equipo de St
     }
 
     const canalNormativas = `<#${botConfig.CHANNEL_NORMATIVAS_ID || '1517530848658849996'}>`;
-    const canalTickets = `<#${botConfig.CHANNEL_TICKETS_ID || '1517530849334136844'}>`;
+    const canalTickets = `<#${resolveRealTicketsChannelId(client.guilds.cache.get(guildManager.DEFAULT_PRIMARY_GUILD_ID), botConfig) || '1518087100275097671'}>`;
     const canalGeneral = `<#${botConfig.CHANNEL_GENERAL_ID || '1517530849032016002'}>`;
 
     const embedAprobado = new EmbedBuilder()
@@ -3882,6 +3882,29 @@ async function sendStreamerNotification({ userMention, streamUrl, streamTitle, p
 // ==========================================
 // CONSTRUCTORES: SISTEMA DE BIENVENIDAS OFICIALES (VALLECAS RP)
 // ==========================================
+function resolveRealTicketsChannelId(guild, cfg) {
+    const CUPULA_ID = '1517530849334136844';
+    const DEFAULT_VALLECAS_TICKETS_ID = '1518087100275097671';
+    const isPrimary = !guild || guildManager.isPrimaryGuild(guild.id);
+    const rawId = String(cfg?.CHANNEL_TICKETS_ID || '').trim();
+    const rawCh = rawId && guild?.channels?.cache?.get(rawId);
+    const isBadCupula = rawId === CUPULA_ID || (rawCh && /cupula|c[uú]pula/i.test(rawCh.name || ''));
+    if (rawId && !isBadCupula) return rawId;
+    let resolved = '';
+    if (isPrimary && (!guild || guild.channels?.cache?.has(DEFAULT_VALLECAS_TICKETS_ID))) {
+        resolved = DEFAULT_VALLECAS_TICKETS_ID;
+    }
+    if (!resolved && guild?.channels?.cache) {
+        const found = guild.channels.cache.find(c => c.isTextBased?.() && !c.isThread?.() && /ticket|soporte/i.test(c.name || '') && !/log|panel|cupula|c[uú]pula|staff|espera|cerrado/i.test(c.name || ''));
+        if (found) resolved = found.id;
+    }
+    if (!resolved && isPrimary) resolved = DEFAULT_VALLECAS_TICKETS_ID;
+    if (resolved && isBadCupula && guild?.id) {
+        guildManager.setGuildConfigKey(guild.id, 'CHANNEL_TICKETS_ID', resolved).catch(() => {});
+    }
+    return resolved;
+}
+
 function buildWelcomeEmbed(member, guild) {
     const v = guildManager.resolveGuildVisuals(guild?.id, 'bienvenida');
     const cfg = v.config;
@@ -3893,7 +3916,8 @@ function buildWelcomeEmbed(member, guild) {
 
     const canalNormativas = cfg.CHANNEL_NORMATIVAS_ID ? `<#${cfg.CHANNEL_NORMATIVAS_ID}>` : '`#normativas`';
     const canalSolicitudes = cfg.CHANNEL_SOLICITUDES_ID ? `<#${cfg.CHANNEL_SOLICITUDES_ID}>` : '';
-    const canalTickets = cfg.CHANNEL_TICKETS_ID ? `<#${cfg.CHANNEL_TICKETS_ID}>` : '`#tickets`';
+    const realTicketsId = resolveRealTicketsChannelId(guild, cfg);
+    const canalTickets = realTicketsId ? `<#${realTicketsId}>` : '`#tickets`';
     const canalGeneral = cfg.CHANNEL_GENERAL_ID ? `<#${cfg.CHANNEL_GENERAL_ID}>` : '`#general`';
 
     const wlBlock = (v.isPrimary || canalSolicitudes)

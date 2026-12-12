@@ -973,7 +973,8 @@ function initTicketSystem(client) {
                 });
 
                 if (sent) {
-                    await guildManager.setGuildConfigKey(message.guild.id, 'CHANNEL_TICKETS_ID', message.channel.id).catch(() => {});
+                    // Guardar la ubicación del panel en una clave independiente para NO sobrescribir jamás CHANNEL_TICKETS_ID (usado en bienvenidas/aprobados)
+                    await guildManager.setGuildConfigKey(message.guild.id, 'CHANNEL_TICKETS_PANEL_ID', message.channel.id).catch(() => {});
                     await guildManager.setGuildConfigKey(message.guild.id, 'MSG_TICKETS_PANEL_ID', sent.id).catch(() => {});
                     guildManager.logGuild(message.guild, '🎟️', `Panel de soporte publicado en #${message.channel.name}`);
                 }
@@ -1997,8 +1998,9 @@ function initTicketSystem(client) {
                 // 0) Actualizar el menú desplegable del panel fijo (!panel-soporte) para incluir cualquier categoría nueva automáticamente
                 try {
                     const gCfgPan = guildManager.getGuildConfig(guild.id);
-                    if (gCfgPan.CHANNEL_TICKETS_ID && gCfgPan.MSG_TICKETS_PANEL_ID) {
-                        const panCh = guild.channels.cache.get(gCfgPan.CHANNEL_TICKETS_ID);
+                    const panelChId = gCfgPan.CHANNEL_TICKETS_PANEL_ID || gCfgPan.CHANNEL_TICKETS_ID;
+                    if (panelChId && gCfgPan.MSG_TICKETS_PANEL_ID) {
+                        const panCh = guild.channels.cache.get(panelChId);
                         if (panCh && panCh.isTextBased()) {
                             const panMsg = await panCh.messages.fetch(gCfgPan.MSG_TICKETS_PANEL_ID).catch(() => null);
                             if (panMsg && panMsg.editable) {

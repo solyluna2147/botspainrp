@@ -469,7 +469,8 @@ function buildDecisionDmPayload(guild, app, isApproved) {
     const decidedTs = Math.floor(new Date(app.decidedAt || Date.now()).getTime() / 1000);
 
     const canalNormativas = cfg.CHANNEL_NORMATIVAS_ID ? `<#${cfg.CHANNEL_NORMATIVAS_ID}>` : (v.isPrimary ? '<#1517530848658849996>' : '`#normativas`');
-    const canalTickets = cfg.CHANNEL_TICKETS_ID ? `<#${cfg.CHANNEL_TICKETS_ID}>` : (v.isPrimary ? '<#1518087100275097671>' : '`#tickets`');
+    const rawTicketsId = (cfg.CHANNEL_TICKETS_ID && cfg.CHANNEL_TICKETS_ID !== '1517530849334136844') ? cfg.CHANNEL_TICKETS_ID : '';
+    const canalTickets = rawTicketsId ? `<#${rawTicketsId}>` : (v.isPrimary ? '<#1518087100275097671>' : '`#tickets`');
     const canalGeneral = cfg.CHANNEL_GENERAL_ID ? `<#${cfg.CHANNEL_GENERAL_ID}>` : (v.isPrimary ? '<#1517530849032016002>' : '`#general`');
     const cleanReason = (app.reason || '').trim();
     const staffDisplay = app.decidedBy ? `<@${app.decidedBy}>` : 'Equipo de Staff';
