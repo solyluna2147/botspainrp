@@ -5126,144 +5126,280 @@ function buildEventosPanelRow() {
 }
 
 function buildEventoCardEmbed({ id, reporterId, reporterTag, title, description, hora, lugar, organiza, ping, imageUrl, imageAttachment, mediaFiles = [], guildId = null }) {
-    const vEvInit = guildManager.resolveGuildVisuals(guildId);
-    const files = [...vEvInit.files];
+    const vEv = guildManager.resolveGuildVisuals(guildId);
+    const files = [...vEv.files];
 
-    const canalGeneral = vEvInit.config.CHANNEL_GENERAL_ID ? `<#${vEvInit.config.CHANNEL_GENERAL_ID}>` : '`#general`';
+    const evCanalGeneral = vEv.config.CHANNEL_GENERAL_ID ? `<#${vEv.config.CHANNEL_GENERAL_ID}>` : '`#general`';
 
-    // Procesar y reestructurar el texto libre que introduce el Staff de forma dinámica e inteligente
+    // Helpers de limpieza de texto/emojis/markdown
+    const stripMd = (s) => String(s || '').replace(/\*\*/g, '').replace(/__/g, '').replace(/`/g, '').trim();
+    const stripLeadDecor = (s) => String(s || '')
+        .replace(/^[\s•\-–—*▪▸►➤➢➔➜→»·]+/u, '')
+        .replace(/^(?:[\p{Extended_Pictographic}\uFE0F\u200D\u20E3\u{1F1E6}-\u{1F1FF}]|\s)+/u, '')
+        .trim();
+    const stripLeadBulletsOnly = (s) => String(s || '').replace(/^[\s•\-–—▪▸►➤➢➔➜→»·]+/u, '').replace(/^\*(?!\*)\s*/, '').trim();
+    const extractFirstEmoji = (s) => {
+        const cleaned = stripLeadBulletsOnly(stripMd(s));
+        const m = cleaned.match(/^((?:[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}][\uFE0F\u200D\u20E3]?)+)/u);
+        return m ? m[1] : '';
+    };
+    const formatSectionTitle = (rawHeader) => {
+        const noBullets = stripLeadBulletsOnly(rawHeader);
+        const noMd = stripMd(noBullets);
+        const em = extractFirstEmoji(noMd);
+        let textH = stripLeadDecor(noMd).replace(/^\|\s*/, '').trim();
+        if (!textH) return null;
+        if (!textH.endsWith(':') && !textH.endsWith('?') && !textH.endsWith('!')) textH += ':';
+        return `${em || '✨'} **| ${textH}**`;
+    };
+
+    // Procesar y reestructurar el texto libre que introduce el Staff de forma inteligente
     const rawText = (description || '').trim();
-    let extractedTitle = (title || '').trim();
+    let extractedTitle = stripMd(title || '').trim();
+    let extractedHook = [];
     let extractedIntro = [];
-    let extractedHora = (hora || '').trim();
-    let extractedLugar = (lugar || '').trim();
-    let extractedOrganiza = (organiza || '').trim();
-    let extractedDressCode = '';
     let extractedFecha = '';
+    let extractedHora = stripMd(hora || '').trim();
+    let extractedHoraExtra = [];
+    let extractedLugar = stripMd(lugar || '').trim();
+    let extractedOrganiza = stripMd(organiza || '').trim();
+    let extractedDressCode = '';
     let extractedPremio = '';
-    let extractedPoints = [];
+    let extractedInscripcion = '';
+    let sectionsMap = []; // [{ header, items: [] }]
+    let currentSection = null;
     let extractedOutro = [];
+    let extractedSlogan = [];
     let eventTitleClean = extractedTitle;
 
+    const pushToSection = (header, item) => {
+        const cleanItem = stripLeadBulletsOnly(item).trim();
+        if (!cleanItem) return;
+        if (!currentSection) {
+            currentSection = { header: header || '✨ **| Detalles y Actividades:**', items: [] };
+            sectionsMap.push(currentSection);
+        }
+        currentSection.items.push(cleanItem);
+    };
+
+    const startNewSection = (formattedHeader) => {
+        if (!formattedHeader) return;
+        currentSection = { header: formattedHeader, items: [] };
+        sectionsMap.push(currentSection);
+    };
+
     if (rawText) {
-        // Sanitizar menciones como @everyone, @here o roles para que no se dupliquen dentro del texto del embed
-        let sanitizedText = rawText.replace(/@(everyone|here|<@&?\d+>)/gi, '').trim();
-        let lines = sanitizedText.split('\n').map(l => l.trim()).filter(Boolean);
+        // Sanitizar menciones como @everyone, @here o roles para que no se dupliquen dentro del embed
+        const sanitizedText = rawText.replace(/@(everyone|here|<@&?\d+>)/gi, '').trim();
+        let lines = sanitizedText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
 
         // Si no se proporcionó título separado, detectar si la primera línea es un encabezado/título
         if (!extractedTitle && lines.length > 0) {
-            const firstLine = lines[0];
-            const isTitleCandidate = /^(?:[🚗🏎️🔥🏁🇯🇵👑⚡⭐🎉🥂💃🕺🎭🏆🥊🔫💰📍📌💎🍸]|\s)*(?:QUEDADA|EXHIBICI[OÓ]N|EVENTO|CARRERA|FIESTA|TORNEO|RUTA|ROBO|BATALLA|CONCENTRACI[OÓ]N|TEQU[IÍ]\-LA\-LA|DISCOTECA|GALA|INAUGURACI[OÓ]N|NOCHE|PRESENTA|B[UÚ]SQUEDA)/i.test(firstLine) ||
-                (firstLine.length < 75 && !/^(?:hora|lugar|organiza|fecha|dress|c[oó]digo|¡|¿|\-|\•|\*)/i.test(firstLine) && !firstLine.includes('...'));
+            const firstPlain = stripMd(lines[0]);
+            const firstCore = stripLeadDecor(firstPlain);
+            const isTitleCandidate =
+                /^(?:EVENTO|QUEDADA|EXHIBICI[OÓ]N|CARRERA|FIESTA|TORNEO|RUTA|ROBO|BATALLA|CONCENTRACI[OÓ]N|TEQU[IÍ]\-LA\-LA|DISCOTECA|GALA|INAUGURACI[OÓ]N|NOCHE|PRESENTA|B[UÚ]SQUEDA|BOXEO|COMBATE|PELEA|CONCIERTO|VELADA|COPA|GRAN\s+PREMIO)/i.test(firstCore) ||
+                (firstCore.length > 4 && firstCore.length < 75 && !/^(?:hora|horario|lugar|ubicaci[oó]n|organiza|fecha|d[ií]a|dress|c[oó]digo|canarias|¡|¿|\-|\•|\*)/i.test(firstCore) && !firstCore.includes('...') && !firstCore.endsWith('.'));
 
             if (isTitleCandidate) {
-                extractedTitle = firstLine.replace(/^[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]+|[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ!?]+$/gi, '').trim();
+                extractedTitle = firstCore.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]+$/gu, '').trim();
                 lines = lines.slice(1);
             }
         }
 
-        eventTitleClean = extractedTitle || 'EVENTO OFICIAL DE LA COMUNIDAD';
+        eventTitleClean = (extractedTitle || 'EVENTO OFICIAL DE LA COMUNIDAD')
+            .replace(/^[\s\p{Extended_Pictographic}\uFE0F\u200D|]+|[\s\p{Extended_Pictographic}\uFE0F\u200D|]+$/gu, '')
+            .trim() || 'EVENTO OFICIAL DE LA COMUNIDAD';
+
+        const serverNameUpper = (vEv.name || 'VALLECAS RP').toUpperCase();
 
         for (let i = 0; i < lines.length; i++) {
-            let line = lines[i];
+            const rawLine = lines[i];
+            const plainLine = stripMd(rawLine);
+            const coreLine = stripLeadDecor(plainLine);
+            const hasBulletPrefix = /^[\s•\-–—▪▸►➤➢➔➜→»·]/.test(rawLine) || /^\*(?!\*)\s+/.test(rawLine);
+            const leadEmoji = extractFirstEmoji(plainLine);
 
-            // Ignorar repeticiones exactas del título o líneas vacías
-            const cleanLineLower = line.toLowerCase().replace(/[^a-z0-9]/g, '');
-            const titleLower = eventTitleClean.toLowerCase().replace(/[^a-z0-9]/g, '');
-            if (cleanLineLower === titleLower && cleanLineLower.length > 5) {
+            // Ignorar separadores decorativos vacíos (----, ====, ────)
+            if (/^[\-_═─=*~·•\s]{3,}$/.test(plainLine)) continue;
+
+            // Ignorar repeticiones exactas del título
+            const cleanLineLower = coreLine.toLowerCase().replace(/[^a-z0-9áéíóúñ]/g, '');
+            const titleLower = eventTitleClean.toLowerCase().replace(/[^a-z0-9áéíóúñ]/g, '');
+            if (cleanLineLower && cleanLineLower === titleLower && cleanLineLower.length > 5) {
                 continue;
             }
 
-            // Detectar si la línea es un campo de datos clave (clave: valor)
-            const isHora = /^(?:[\p{Extended_Pictographic}\s])*(?:hora|horario)[:\s]+/ui.test(line) || /^(?:hora|horario)[:\s]+/i.test(line);
-            const isLugar = /^(?:[\p{Extended_Pictographic}\s])*(?:lugar|ubicaci[oó]n|quedada|punto\s+de\s+salida|sitio)[:\s]+/ui.test(line);
-            const isDestino = /^(?:[\p{Extended_Pictographic}\s])*(?:destino)[:\s]+/ui.test(line);
-            const isPremio = /^(?:[\p{Extended_Pictographic}\s])*(?:premio|bote|recompensa)[:\s]+/ui.test(line);
-            const isOrganiza = /^(?:[\p{Extended_Pictographic}\s])*(?:organiza|organizador|organizaci[oó]n)[:\s]+/ui.test(line);
-            const isDress = /^(?:[\p{Extended_Pictographic}\s])*(?:dress\s*code|dresscode|vestimenta)[:\s]+/ui.test(line);
-            const isFecha = /^(?:[\p{Extended_Pictographic}\s])*(?:fecha|d[ií]a)[:\s]+/ui.test(line);
+            // 1) Campos clave estructurados (soporta **negritas**, viñetas y emojis con selector FE0F)
+            const matchKV = (rx) => {
+                const m = coreLine.match(rx);
+                if (!m) return null;
+                return m[1].replace(/^[:\s\-–—]+/, '').trim();
+            };
 
-            if (isHora) {
-                let cleanVal = line.replace(/^(?:[\p{Extended_Pictographic}\s])*(?:hora|horario)[:\s]*/ui, '').trim();
-                if (!extractedHora && cleanVal) extractedHora = cleanVal;
-            } else if (isLugar) {
-                let cleanVal = line.replace(/^(?:[\p{Extended_Pictographic}\s])*(?:lugar|ubicaci[oó]n|quedada|punto\s+de\s+salida|sitio)[:\s]*/ui, '').trim();
-                if (!extractedLugar && cleanVal) extractedLugar = cleanVal;
-            } else if (isDestino) {
-                let cleanVal = line.replace(/^(?:[\p{Extended_Pictographic}\s])*(?:destino)[:\s]*/ui, '').trim();
-                if (cleanVal) extractedLugar = extractedLugar ? `${extractedLugar} ➔ ${cleanVal}` : cleanVal;
-            } else if (isPremio) {
-                let cleanVal = line.replace(/^(?:[\p{Extended_Pictographic}\s])*(?:premio|bote|recompensa)[:\s]*/ui, '').trim();
-                if (!extractedPremio && cleanVal) extractedPremio = cleanVal;
-            } else if (isOrganiza) {
-                let cleanVal = line.replace(/^(?:[\p{Extended_Pictographic}\s])*(?:organiza|organizador|organizaci[oó]n)[:\s]*/ui, '').trim();
-                if (!extractedOrganiza && cleanVal) extractedOrganiza = cleanVal;
-            } else if (isDress) {
-                let cleanVal = line.replace(/^(?:[\p{Extended_Pictographic}\s])*(?:dress\s*code|dresscode|vestimenta)[:\s]*/ui, '').trim();
-                if (!extractedDressCode && cleanVal) extractedDressCode = cleanVal;
-            } else if (isFecha) {
-                let cleanVal = line.replace(/^(?:[\p{Extended_Pictographic}\s])*(?:fecha|d[ií]a)[:\s]*/ui, '').trim();
-                if (!extractedFecha && cleanVal) extractedFecha = cleanVal;
-            } else if (/^(?:[📍📌]|\s)*(?:TEQU[IÍ]\-LA\-LA|TALLER|BAHAMA|CASINO|MAFIA|GANG|POLIC[IÍ]A|BENNYS)/i.test(line) && !extractedLugar) {
-                extractedLugar = line.replace(/^(?:[📍📌🗺️]|\s)*/, '').trim();
-            } else if (/^(?:[📅🗓️]|\s)*(?:LUNES|MARTES|MI[EÉ]RCOLES|JUEVES|VIERNES|S[AÁ]BADO|DOMINGO)\s+\d+/i.test(line) && !extractedFecha) {
-                extractedFecha = line.replace(/^(?:[📅🗓️]|\s)*/, '').trim();
-            } else if (/arranca el motor|prepara tu coche|prepara tu 4x4|re[uú]ne a tu gente|ven a presumir|no te lo pierdas|te esperamos|prepara tu m[aá]quina|que empiece la fiesta|que empiece la guerra|no faltes|salvar la noche|etiqueta a tu|ser[aá]s t[uú]|corre\.\s*esc[oó]ndete/i.test(line)) {
-                // Llamada a la acción / Cierre del staff
-                let cleanOutro = line.replace(/^[•\-\*🔥\s]+|[🔥\s]+$/gi, '').trim();
+            const valFecha = matchKV(/^(?:fecha|d[ií]a)\s*:\s*(.+)$/i);
+            const valHora = matchKV(/^(?:hora|horario|hora\s+peninsular|pen[ií]nsula|espa[ñn]a)\s*:\s*(.+)$/i);
+            const valCanarias = matchKV(/^(?:canarias|hora\s+canaria|islas\s+canarias)\s*:\s*(.+)$/i);
+            const valLugar = matchKV(/^(?:lugar|ubicaci[oó]n|punto\s+de\s+salida|punto\s+de\s+encuentro|sitio|localizaci[oó]n|zona)\s*:\s*(.+)$/i);
+            const valDestino = matchKV(/^destino\s*:\s*(.+)$/i);
+            const valPremio = matchKV(/^(?:premio|premios|bote|recompensa)\s*:\s*(.+)$/i);
+            const valOrganiza = matchKV(/^(?:organiza|organizador|organizaci[oó]n|anfitri[oó]n)\s*:\s*(.+)$/i);
+            const valDress = matchKV(/^(?:dress\s*code|dresscode|vestimenta|c[oó]digo\s+de\s+vestimenta)\s*:\s*(.+)$/i);
+            const valInscripcion = matchKV(/^(?:inscripci[oó]n|inscripciones|entrada|acceso)\s*:\s*(.+)$/i);
+
+            if (valFecha) {
+                if (!extractedFecha) extractedFecha = valFecha;
+                continue;
+            }
+            if (valHora) {
+                if (!extractedHora) extractedHora = valHora;
+                else extractedHoraExtra.push(valHora);
+                continue;
+            }
+            if (valCanarias) {
+                extractedHoraExtra.push(`Canarias: ${valCanarias}`);
+                continue;
+            }
+            if (valLugar) {
+                if (!extractedLugar) extractedLugar = valLugar;
+                continue;
+            }
+            if (valDestino) {
+                extractedLugar = extractedLugar ? `${extractedLugar} ➔ ${valDestino}` : valDestino;
+                continue;
+            }
+            if (valPremio) {
+                if (!extractedPremio) extractedPremio = valPremio;
+                continue;
+            }
+            if (valOrganiza) {
+                if (!extractedOrganiza) extractedOrganiza = valOrganiza;
+                continue;
+            }
+            if (valDress) {
+                if (!extractedDressCode) extractedDressCode = valDress;
+                continue;
+            }
+            if (valInscripcion) {
+                if (!extractedInscripcion) extractedInscripcion = valInscripcion;
+                continue;
+            }
+
+            // 2) Frase explícita de ubicación con 📍 o "El lugar..."
+            if (!extractedLugar && ((leadEmoji && /[📍📌🗺]/u.test(leadEmoji)) || /^(?:el\s+lugar|la\s+ubicaci[oó]n|ubicaci[oó]n)\s+/i.test(coreLine))) {
+                extractedLugar = coreLine;
+                continue;
+            }
+
+            // 3) Fecha directa sin etiqueta ("Sábado 14 de diciembre")
+            if (!extractedFecha && /^(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\s+\d+/i.test(coreLine)) {
+                extractedFecha = coreLine;
+                continue;
+            }
+
+            // 4) Slogan / firma del servidor (ej. "VALLECAS RP | DONDE SE FORJAN LAS LEYENDAS. 🥊")
+            if (coreLine.toUpperCase().includes(`${serverNameUpper} |`) || coreLine.toUpperCase().includes('DONDE SE FORJAN')) {
+                extractedSlogan.push(plainLine);
+                continue;
+            }
+
+            // 5) Subtítulos / encabezados de sección (terminan en ":" sin contenido tras ":", o encabezados claros de sección)
+            const endsWithColonHeader = !hasBulletPrefix && /:\s*$/.test(coreLine) && coreLine.length >= 3 && coreLine.length <= 65;
+            const isKnownSectionHeader = !hasBulletPrefix && /^(?:¿QU[EÉ]\s+OS\s+ESPERA\??|¿DE\s+QU[EÉ]\s+BANDO\s+VAS\??|ACTIVIDADES|PREMIOS|PROGRAMA|REQUISITOS|DETALLES|NORMAS|REGLAS|SEGURIDAD|APUESTAS|COMBATES|CATEGOR[IÍ]AS|DIN[AÁ]MICA|HORARIOS|INSCRIPCIONES|RECOMENDACIONES)/i.test(coreLine) && coreLine.length <= 65;
+
+            if (endsWithColonHeader || isKnownSectionHeader) {
+                startNewSection(formatSectionTitle(plainLine));
+                continue;
+            }
+
+            // 6) Pregunta o llamada a la acción potente (outro / cierre)
+            const isClosingCTA =
+                /arranca el motor|prepara tu coche|prepara tu 4x4|re[uú]ne a tu gente|ven a presumir|no te lo pierdas|te esperamos|prepara tu m[aá]quina|que empiece la fiesta|que empiece la guerra|no faltes|salvar la noche|etiqueta a tu|ser[aá]s t[uú]|corre\.\s*esc[oó]ndete|tienes lo necesario|est[aá]s preparado|est[aá]s listo|te atreves|demuestra qui[eé]n manda|subir al ring|nos vemos all[ií]/i.test(coreLine);
+
+            if (isClosingCTA && !hasBulletPrefix) {
+                const cleanOutro = plainLine.replace(/^[•\-*🔥\s]+|[🔥\s]+$/gu, '').trim();
                 if (cleanOutro) extractedOutro.push(cleanOutro);
-            } else if (/^(?:[•\-\*]|\s)*(?:[\p{Extended_Pictographic}\s])*(?:¿QU[EÉ]\s+OS\s+ESPERA\??|¿DE\s+QU[EÉ]\s+BANDO\s+VAS\??|ACTIVIDADES|PREMIOS|PROGRAMA|REQUISITOS|DETALLES|NORMAS|REGLAS)/ui.test(line)) {
-                // Es un subtítulo o encabezado de sección
-                let headerText = line.replace(/^[•\-\*]\s*/, '').trim();
-                extractedPoints.push(`**${headerText}**`);
-            } else if (line.includes('.') && line.length > 20 && !line.includes(':') && !line.startsWith('•') && !line.startsWith('-')) {
-                // Es una frase o lema narrativo completo (ej. "🔪 UNA ISLA. UN ASESINO. 50.000 €...") -> Pasa al texto de bienvenida / intro
-                extractedIntro.push(line);
-            } else if (/^(?:\p{Extended_Pictographic}|[•\-\*]|\d+\.)/u.test(line)) {
-                // Línea con viñeta / regla / detalle puntual
-                let pt = line.replace(/^[•\-\*]\s*/, '').trim();
-                extractedPoints.push(pt);
+                continue;
+            }
+
+            // 7) Frase gancho corta al principio antes de cualquier sección (ej. "🥊 ¡Esta noche se decide quién manda en el ring!")
+            if (!currentSection && !hasBulletPrefix && extractedIntro.length === 0 && extractedHook.length === 0 && (coreLine.startsWith('¡') || coreLine.endsWith('!')) && coreLine.length <= 95) {
+                extractedHook.push(leadEmoji ? `${leadEmoji} **${coreLine}**` : `**${coreLine}**`);
+                continue;
+            }
+
+            // 8) Viñetas explícitas o líneas dentro de una sección ya abierta
+            if (hasBulletPrefix) {
+                pushToSection('✨ **| Detalles y Actividades:**', rawLine);
+                continue;
+            }
+
+            if (currentSection) {
+                // Si ya estamos dentro de una sección con viñetas y llega una frase larga narrativa nueva tras un cierre, o una viñeta sin punto
+                if (coreLine.length <= 130) {
+                    pushToSection(currentSection.header, rawLine);
+                } else {
+                    extractedIntro.push(rawLine);
+                }
+                continue;
+            }
+
+            // 9) Resto de párrafos narrativos -> Introducción limpia
+            if (leadEmoji && coreLine.length < 75 && !coreLine.includes('.') && i > 0) {
+                pushToSection('✨ **| Detalles y Actividades:**', rawLine);
             } else {
-                extractedIntro.push(line);
+                extractedIntro.push(rawLine);
             }
         }
     }
 
     if (!eventTitleClean) eventTitleClean = 'EVENTO OFICIAL DE LA COMUNIDAD';
 
-    // Determinar emoji según temática del evento
+    // Determinar emojis del título PRIORIZANDO el título del evento sobre el cuerpo
     let titleEmojiLeft = '🎉🔥';
     let titleEmojiRight = '🔥✨';
-    const combinedFullText = `${eventTitleClean} ${rawText}`.toLowerCase();
-    if (combinedFullText.includes('coche') || combinedFullText.includes('motor') || combinedFullText.includes('carrera') || combinedFullText.includes('quedada') || combinedFullText.includes('taller') || combinedFullText.includes('pit stop')) {
-        titleEmojiLeft = '🚗🔥';
-        titleEmojiRight = '🔥🏁';
-    } else if (combinedFullText.includes('tequ') || combinedFullText.includes('fiesta') || combinedFullText.includes('noche') || combinedFullText.includes('disco') || combinedFullText.includes('copa') || combinedFullText.includes('shot') || combinedFullText.includes('ángel') || combinedFullText.includes('demonio')) {
-        titleEmojiLeft = '🍸🔥';
-        titleEmojiRight = '🔥🥂';
-    } else if (combinedFullText.includes('torneo') || combinedFullText.includes('boxeo') || combinedFullText.includes('lucha') || combinedFullText.includes('batalla') || combinedFullText.includes('superviviente') || combinedFullText.includes('asesino') || combinedFullText.includes('cacer') || combinedFullText.includes('isla')) {
-        titleEmojiLeft = '🔪🔥';
-        titleEmojiRight = '🔥🏆';
-    } else if (combinedFullText.includes('robo') || combinedFullText.includes('atraco') || combinedFullText.includes('polic') || combinedFullText.includes('mafia')) {
-        titleEmojiLeft = '💰🔥';
-        titleEmojiRight = '🔥🔫';
+    const titleOnlyLower = eventTitleClean.toLowerCase();
+    const combinedFullText = `${titleOnlyLower} ${rawText.toLowerCase()}`;
+
+    const detectTheme = (txt) => {
+        if (/\b(boxeo|combate|ring|pelea|mma|ufc|lucha|velada|torneo\s+de\s+lucha)\b/i.test(txt)) return ['🥊🔥', '🔥🏆'];
+        if (/\b(coche|coches|motor|carrera|carreras|drift|tuning|taller|pit\s*stop|4x4|motos|rally|exhibici[oó]n\s+de\s+coches|ruta\s+de)\b/i.test(txt)) return ['🚗🔥', '🔥🏁'];
+        if (/\b(tequ|fiesta|discoteca|disco|copa|copas|shot|concierto|dj|bahama|club|gala|inauguraci[oó]n|noche\s+de|after|piscina)\b/i.test(txt)) return ['🍸🔥', '🔥🥂'];
+        if (/\b(asesino|superviviente|cacer[ií]a|purga|guerra|batalla|isla|torneo|paintball|airsoft)\b/i.test(txt)) return ['⚔️🔥', '🔥🏆'];
+        if (/\b(robo|atraco|mafia|banda|bandas|clandestin|ilegal|polic[ií]a|narc)\b/i.test(txt)) return ['💰🔥', '🔥🔫'];
+        return null;
+    };
+
+    const theme = detectTheme(titleOnlyLower) || detectTheme(combinedFullText);
+    if (theme) {
+        titleEmojiLeft = theme[0];
+        titleEmojiRight = theme[1];
     }
 
-    // Construcción limpia y elegante con bloques Discord
-    let descSections = [];
-    descSections.push(`\u200B`);
+    // Construcción limpia y bien espaciada del embed
+    const descSections = [];
+    descSections.push('\u200B');
 
-    // 1. Introducción / Bienvenida al evento
+    // 1. Gancho inicial + Introducción narrativa
+    if (extractedHook.length > 0) {
+        descSections.push(extractedHook.join('\n'));
+    }
     if (extractedIntro.length > 0) {
-        descSections.push(extractedIntro.join('\n\n'));
+        descSections.push((extractedHook.length > 0 ? '\n' : '') + extractedIntro.join('\n\n'));
     }
 
-    // 2. Bloque de Datos (Fecha, Hora, Lugar, Premio, Organiza, Dress Code)
-    let infoFields = [];
-    if (extractedFecha) infoFields.push(`> 📅 **FECHA:** \`${extractedFecha}\``);
-    if (extractedHora) infoFields.push(`> 🕐 **HORA:** \`${extractedHora}\``);
+    // 2. Bloque de Datos Clave (Fecha, Hora + Canarias, Lugar, Premio, Inscripción, Organiza, Dress Code)
+    const infoFields = [];
+    if (extractedFecha) infoFields.push(`> 📅 **DÍA / FECHA:** \`${extractedFecha}\``);
+    if (extractedHora || extractedHoraExtra.length > 0) {
+        const horaParts = [];
+        if (extractedHora) horaParts.push(`\`${extractedHora}\``);
+        for (const extraH of extractedHoraExtra) horaParts.push(`\`${extraH}\``);
+        infoFields.push(`> 🕐 **HORA:** ${horaParts.join(' • ')}`);
+    }
     if (extractedLugar) infoFields.push(`> 📍 **LUGAR:** ${extractedLugar}`);
     if (extractedPremio) infoFields.push(`> 💰 **PREMIO:** \`${extractedPremio}\``);
+    if (extractedInscripcion) infoFields.push(`> 🎟️ **INSCRIPCIÓN / ACCESO:** ${extractedInscripcion}`);
     if (extractedOrganiza) infoFields.push(`> 👑 **ORGANIZA:** ${extractedOrganiza}`);
     if (extractedDressCode) infoFields.push(`> 👔 **DRESS CODE:** ${extractedDressCode}`);
 
@@ -5271,60 +5407,36 @@ function buildEventoCardEmbed({ id, reporterId, reporterTag, title, description,
         descSections.push(`\n📌 **| Información del Evento:**\n${infoFields.join('\n')}`);
     }
 
-    // 3. Actividades / Puntos clave / Secciones de Detalles
-    if (extractedPoints.length > 0) {
-        let currentSectionHeader = '✨ **| Detalles y Actividades:**';
-        let sectionsMap = [];
-        let currentItems = [];
-
-        for (let pt of extractedPoints) {
-            if (pt.startsWith('**') && pt.endsWith('**')) {
-                // Si ya teníamos items acumulados, guardamos la sección anterior
-                if (currentItems.length > 0) {
-                    sectionsMap.push({ header: currentSectionHeader, items: currentItems });
-                    currentItems = [];
-                }
-                // Limpiar el texto del nuevo encabezado y asegurar formato idéntico: EMOJI **| TÍTULO:**
-                let rawH = pt.replace(/^\*\*|\*\*$/g, '').trim();
-                let emojiMatch = rawH.match(/^(\p{Extended_Pictographic}+)\s*(.*)$/u);
-                if (emojiMatch) {
-                    let em = emojiMatch[1];
-                    let textH = emojiMatch[2].replace(/^\|\s*/, '').trim();
-                    if (!textH.endsWith(':') && !textH.endsWith('?')) textH += ':';
-                    currentSectionHeader = `${em} **| ${textH}**`;
-                } else {
-                    let textH = rawH.replace(/^\|\s*/, '').trim();
-                    if (!textH.endsWith(':') && !textH.endsWith('?')) textH += ':';
-                    currentSectionHeader = `✨ **| ${textH}**`;
-                }
-            } else {
-                currentItems.push(pt);
-            }
-        }
-
-        if (currentItems.length > 0) {
-            sectionsMap.push({ header: currentSectionHeader, items: currentItems });
-        }
-
-        for (let sec of sectionsMap) {
-            let itemsText = sec.items.map(p => `> • ${p}`).join('\n');
-            descSections.push(`\n${sec.header}\n${itemsText}`);
-        }
+    // 3. Secciones estructuradas con espacio limpio entre cada sección
+    for (const sec of sectionsMap) {
+        if (!sec.items || sec.items.length === 0) continue;
+        const itemsText = sec.items.map(p => `> • ${p}`).join('\n');
+        descSections.push(`\n${sec.header}\n${itemsText}`);
     }
 
-    // 4. Frase de llamada a la acción
+    // 4. Llamada a la acción + Slogan
+    const closingLines = [];
     if (extractedOutro.length > 0) {
-        descSections.push(`\n🔥 ${extractedOutro.join('\n🔥 ')}`);
+        for (const o of extractedOutro) {
+            closingLines.push(`🔥 **${o}**`);
+        }
     } else {
-        descSections.push(`\n🔥 ¡No faltes y ven a disfrutar del evento con toda la comunidad!`);
+        closingLines.push(`🔥 **¡No faltes y ven a disfrutar del evento con toda la comunidad!**`);
     }
+    if (extractedSlogan.length > 0) {
+        for (const sl of extractedSlogan) {
+            closingLines.push(`*${sl}*`);
+        }
+    }
+    descSections.push(`\n${closingLines.join('\n')}`);
 
-    const vEv = guildManager.resolveGuildVisuals(guildId);
-    const evCanalGeneral = vEv.config.CHANNEL_GENERAL_ID ? `<#${vEv.config.CHANNEL_GENERAL_ID}>` : '`#general`';
     // 5. Cierre oficial
     descSections.push(`\n🌍 **| Comenta y comparte el evento con la comunidad:**\n> ${evCanalGeneral} ❗\n\n🇪🇸 **| ¡Disfruta de ${vEv.name}! |** 🇪🇸`);
 
-    const finalDescription = descSections.join('\n');
+    let finalDescription = descSections.join('\n');
+    if (finalDescription.length > 4050) {
+        finalDescription = finalDescription.slice(0, 4040) + '...';
+    }
 
     const mainEmbed = new EmbedBuilder()
         .setColor(vEv.color)
