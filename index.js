@@ -3965,14 +3965,6 @@ async function sendWelcomeMessage(member) {
         const memberId = member.id || member.user?.id;
         if (!memberId) return;
 
-        // Evitar duplicar bienvenidas del mismo usuario en los últimos 10 minutos
-        const lastWelcome = welcomedMembersSet.get(memberId);
-        if (lastWelcome && (Date.now() - lastWelcome) < 10 * 60 * 1000) {
-            console.log(`ℹ️ [BIENVENIDAS] Bienvenida para ${member.user?.tag || memberId} ignorada por ser duplicada reciente.`);
-            return;
-        }
-        welcomedMembersSet.set(memberId, Date.now());
-
         const guild = member.guild;
         const guildCfg = guildManager.getGuildConfig(guild?.id);
         const targetChannelId = guildCfg.CHANNEL_BIENVENIDAS_ID;
