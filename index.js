@@ -449,8 +449,16 @@ async function updateConfig(key, value, guildId = null) {
         return;
     }
 
-    if (botConfig[key] === value) return;
+    if (botConfig[key] === value) {
+        if (guildId) {
+            await guildManager.setGuildConfigKey(guildId, key, value).catch(() => {});
+        }
+        return;
+    }
     botConfig[key] = value;
+    if (guildId) {
+        await guildManager.setGuildConfigKey(guildId, key, value).catch(() => {});
+    }
     try {
         fs.writeFileSync(CONFIG_FILE, JSON.stringify(botConfig, null, 2), 'utf8');
         console.log(`💾 [CONFIG GUARDADA] ${key} = ${value}`);

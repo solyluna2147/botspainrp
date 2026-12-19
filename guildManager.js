@@ -491,7 +491,15 @@ function getGuildConfig(guildId) {
     if (!guildId || isPrimaryGuild(guildId)) {
         const base = primaryConfigGetter() || {};
         const overrides = guildId ? (guildCache.get(guildId) || {}) : {};
-        return { ...base, ...overrides };
+        const merged = { ...overrides };
+        for (const [k, v] of Object.entries(base)) {
+            if (v !== undefined && v !== null && v !== '') {
+                merged[k] = v;
+            } else if (!(k in merged)) {
+                merged[k] = v;
+            }
+        }
+        return merged;
     }
 
     const existing = guildCache.get(guildId) || {};
